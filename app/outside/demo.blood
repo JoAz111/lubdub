@@ -217,7 +217,7 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
-        .LoadCover { .. } | .OpenPage { .. } => []
+        .LoadCover { .. } | .OpenPage { .. } | .Show { .. } => []
     }
 }
 
@@ -257,7 +257,9 @@ priv fn pretend(now_ms: u64, count: u64) -> Shared<Mutex<Pretended>> {
 priv fn drop(move all: Shared<Mutex<Pretended>>) { Shared.release_mutex(move all) }
 
 /// The invented outside. It answers at once, so nothing has to wake the window.
-pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside {
+pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside
+    needs { app.panel.Panel }
+{
     let all: Shared<Mutex<Pretended>> = pretend(now_ms, count)
     defer drop(move all)
     fn ask(move effect: core.state.Effect, now_ms: u64) {
@@ -266,14 +268,16 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside {
                 let (w, h) = (SIDE.to_u32(), SIDE.to_u32())
                 p.out.push(.Picture { art: art.clone(), w, h, pixels: paint(art.url) })
             }
+            if effect is .Show { shown } { app.panel.Panel.show(shown) }
             for news in p.stage.answer(effect, now_ms) { p.out.push(.News(news.clone())) }
         }
     }
     fn collect(now_ms: u64) -> Vec<app.Parcel> {
         all.with_mutex { mut p =>
             for news in p.stage.advance(now_ms) { p.out.push(.News(news.clone())) }
+            for key in app.panel.Panel.keys() { p.out.push(.News(.Key(key))) }
             std.mem.take(mut p.out)
         }
     }
-    fn hang_bell(_window: u64) {}
+    fn hang_bell(window: u64) { app.panel.Panel.open(window) }
 }

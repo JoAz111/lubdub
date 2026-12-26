@@ -1,0 +1,58 @@
+/// What the system shows about the song outside our window, and the presses that come from there.
+namespace core.state
+
+/// How far the system's clock may be off before it is told again.
+priv const DRIFT_MS: u64 = 1_000
+
+/// Tells the system when something changed that it cannot know. Call it whenever something did.
+pub fn tell(mut s: State) {
+    let now: Option<core.player.Shown> = match s.player.track {
+        .Some(track) => .Some(core.player.Shown {
+            track: track.clone(),
+            playing: s.player.is_playing(),
+            anchor: core.player.Anchor {
+                position_ms: s.player.position(s.now_ms),
+                stamp_ms: s.now_ms,
+                speed: if s.player.is_playing() { s.player.anchor.speed } else { 0.0 },
+            },
+        })
+        .None => .None
+    }
+    if is_known(s.told, now, s.now_ms) { return }
+    let before = if s.told is .Some(t) { t.track.art.clone() } else { "" }
+    if now is .Some(n) && n.track.art != before && !n.track.art.is_empty() {
+        send(mut s, .LoadCover { art: core.music.Art { url: n.track.art.clone(), size: .Panel } })
+    }
+    s.told = now.clone()
+    send(mut s, .Show { shown: now })
+}
+
+/// Whether the system would show `now` without being told.
+priv fn is_known(
+    told: Option<core.player.Shown>,
+    now: Option<core.player.Shown>,
+    now_ms: u64,
+) -> bool {
+    let .Some(a) = told else { return now.is_none() }
+    let .Some(b) = now else { return false }
+    let (theirs, ours) = (a.anchor.at(now_ms, a.track.duration_ms), b.anchor.position_ms)
+    let drift = std.num.max(theirs, ours) - std.num.min(theirs, ours)
+    let same = a.track == b.track && a.playing == b.playing && a.anchor.speed == b.anchor.speed
+    same && drift <= DRIFT_MS
+}
+
+/// Does what a key asks. A key can say Play while it plays already, and then nothing changes.
+priv fn obey(mut s: State, key: core.player.Key) {
+    match key {
+        .Play => if !s.player.is_playing() { toggle(mut s) }
+        .Pause => if s.player.is_playing() { toggle(mut s) }
+        .Toggle => toggle(mut s)
+        .Next => press(mut s, .Next)
+        .Previous => press(mut s, .Previous)
+        .Seek { ms } => {
+            if s.player.track.is_none() || !(s.sound is .Ready) { return }
+            s.scrub = .Some(std.num.min(ms, s.player.length_ms()))
+            drop(mut s)
+        }
+    }
+}

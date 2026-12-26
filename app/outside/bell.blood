@@ -18,7 +18,7 @@ pub fn Bell.new() -> Bell {
 pub fn Bell.hang(b: Bell, window: u64) { b.window.store(window, .SeqCst) }
 
 /// Above everything that a window sends to itself, so that it only wakes.
-priv const RING: u64 = 0x4c44
+pub const RING: u64 = 0x4c44
 
 /// Call it after leaving a message, from any thread.
 pub fn Bell.ring(b: Bell) needs { app.platform.Rope } {

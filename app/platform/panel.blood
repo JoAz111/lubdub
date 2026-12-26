@@ -1,0 +1,97 @@
+/// The system's own place for what plays: on a Mac the panel in the menu bar, the lock screen and
+/// the media keys. Linux and Windows have one each too, and get their part here later.
+namespace app.panel
+
+pub service Panel {
+    /// Starts to listen for presses. Each one wakes `window`. Call it once.
+    fn open(window: u64)
+    /// The presses since the last call.
+    fn keys() -> Vec<core.player.Key>
+    /// Tells the system what plays now. It moves the clock by itself from there.
+    fn show(shown: Option<core.player.Shown>)
+    /// The cover at the address `art`, for as long as that is what plays.
+    fn paint(art: str, move cover: image.Image)
+}
+
+/// Presses taken in at once. The rest wait for the next look.
+priv const KEYS_MAX: u64 = 64
+
+/// A press takes this road from the system's thread to ours: it goes in at `far` and comes out at
+/// `near`. The system only lets its callbacks hold plain numbers, and these are.
+@derive(Copy)
+pub struct Road { priv near: i32, priv far: i32 }
+
+pub fn Road.build() -> Option<Road> needs { Posix } {
+    let ends: [i32; 2] = [0, 0]
+    if Posix.socketpair(AF_UNIX, SOCK_DGRAM, 0, mut ends) != 0 { return .None }
+    .Some(Road { near: ends[0], far: ends[1] })
+}
+
+/// Never waits. False when nobody has read for so long that the road is full.
+pub fn Road.send(r: Road, key: core.player.Key) -> bool needs { Posix } {
+    let (what, ms): (u64, u64) = match key {
+        .Play => (1, 0)
+        .Pause => (2, 0)
+        .Toggle => (3, 0)
+        .Next => (4, 0)
+        .Previous => (5, 0)
+        .Seek { ms } => (6, ms)
+    }
+    let words: [u64; 2] = [what, ms]
+    Posix.send(r.far, words, WORDS_BYTES, dont_wait()) == WORDS_BYTES.to_i64()
+}
+
+pub fn Road.next(r: Road) -> Option<core.player.Key> needs { Posix } {
+    let words: [u64; 2] = [0, 0]
+    if Posix.recv(r.near, mut words, WORDS_BYTES, dont_wait()) != WORDS_BYTES.to_i64() {
+        return .None
+    }
+    match words[0] {
+        1 => .Some(.Play)
+        2 => .Some(.Pause)
+        3 => .Some(.Toggle)
+        4 => .Some(.Next)
+        5 => .Some(.Previous)
+        6 => .Some(.Seek { ms: words[1] })
+        _ => .None
+    }
+}
+
+priv const WORDS_BYTES: u64 = 16
+priv const AF_UNIX: i32 = 1
+priv const SOCK_DGRAM: i32 = 2
+
+/// `MSG_DONTWAIT`, which each system numbers its own way.
+priv fn dont_wait() -> i32 { if std.os.target() is .MacOs { 0x80 } else { 0x40 } }
+
+pub shareable extern service Posix {
+    @target(os = "macos", os = "linux")
+    fn socketpair(family: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    @target(os = "macos", os = "linux")
+    fn send(to: i32, @ptr words: [u64], bytes: u64, flags: i32) -> i64 = "send"
+    @target(os = "macos", os = "linux")
+    fn recv(from: i32, @ptr mut words: [u64], bytes: u64, flags: i32) -> i64 = "recv"
+}
+
+/// `road` is `.None` where there is no panel, or no way to hear from it.
+pub layer Panel.System(road: Option<Road>): Panel needs { app.panel.mac.Apple, Posix } {
+    fn open(window: u64) {
+        if std.os.target() is .MacOs && road is .Some(r) { app.panel.mac.listen(r, window) }
+    }
+    fn keys() -> Vec<core.player.Key> {
+        let out: Vec<core.player.Key> = []
+        let .Some(r) = road else { return out }
+        for _ in 0..KEYS_MAX { out.push(r.next() ?? break) }
+        out
+    }
+    fn show(shown: Option<core.player.Shown>) {
+        if std.os.target() is .MacOs { app.panel.mac.show(shown) }
+    }
+    fn paint(art: str, move cover: image.Image) {
+        if std.os.target() is .MacOs { app.panel.mac.paint(art, cover) }
+    }
+}
+
+pub fn road() -> Option<Road> needs { Posix } {
+    if std.os.target() is .MacOs { Road.build() } else { .None }
+}

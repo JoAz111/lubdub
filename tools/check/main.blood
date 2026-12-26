@@ -88,7 +88,10 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     if o.message.is_some() { return true }
     std.sys.Stdio.write_out("our rules: ok\n")?
     if o.quick { return true }
-    if !blood_passes(["check"])? || !blood_passes(["lint"])? { return false }
+    // Named, because Blood refuses parts of its own `objc` that nobody uses.
+    for job in ["check", "lint"] {
+        if !blood_passes([job.clone(), "app", "core", "tools/check"])? { return false }
+    }
     blood_passes(["test"])?
 }
 

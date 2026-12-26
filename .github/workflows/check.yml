@@ -50,5 +50,5 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood run check.main -- --quick
-      - run: blood check
+      - run: blood check app core tools/check
       - run: blood test core tools/check

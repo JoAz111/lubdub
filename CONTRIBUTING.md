@@ -9,7 +9,8 @@ changing its structure. What a machine can check is checked. This file holds the
 blood run check.main
 ```
 
-It runs our rules, then `blood check`, `blood lint` and `blood test`. All must be clean, advice
+It runs our rules, then `blood check` and `blood lint` on our own folders (on everything, Blood
+complains about its own `objc`), and `blood test`. All must be clean, advice
 included. Run it before saying that something is done. `-- --quick` runs only our rules, as the
 commit hook does. Turn the hooks on once with `git config core.hooksPath .githooks`.
 

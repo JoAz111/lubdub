@@ -41,7 +41,7 @@ pub layer Outside.Live(
     wanted: std.sync.Channel<core.music.Art>,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
-): Outside needs { Mail, ui.desktop.Host } {
+): Outside needs { Mail, app.panel.Panel, ui.desktop.Host } {
     fn ask(move effect: core.state.Effect, _now_ms: u64) {
         match move effect {
             .Soloist(command) => link.tell(.Say { command })
@@ -57,6 +57,7 @@ pub layer Outside.Live(
             .Search { visit, text } => library.tell(.Search { visit, text })
             .StartSound => link.tell(.Start)
             .SaveKey { key } => link.tell(.SaveKey { key })
+            .Show { shown } => app.panel.Panel.show(shown)
             // The address is not printed: one for a sign-in is nobody else's business.
             .OpenPage { url } => if (try ui.desktop.open_url(url)).is_err() {
                 Mail.post(.News(.Trouble(.NoBrowser)))
@@ -76,7 +77,11 @@ pub layer Outside.Live(
                 .Err(_) => break
             }
         }
+        for key in app.panel.Panel.keys() { out.push(.News(.Key(key))) }
         out
     }
-    fn hang_bell(window: u64) { bell.hang(window) }
+    fn hang_bell(window: u64) {
+        bell.hang(window)
+        app.panel.Panel.open(window)
+    }
 }

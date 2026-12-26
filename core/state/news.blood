@@ -59,6 +59,7 @@ pub fn receive(mut s: State, move news: News) {
         }
         .Found { visit, found } => if visit == s.visit { add_found(mut s, found) }
         .Sound(sound) => set_sound(mut s, sound)
+        .Key(key) => obey(mut s, key)
         // Songs that are already here stay.
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
         .NoCover { art } => s.covers.lose(art)

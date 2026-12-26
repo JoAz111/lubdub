@@ -7,8 +7,8 @@ A fast, good-looking native Spotify player, written in
 the window and the controls.
 
 **Status:** early. Lubdub gets Soloist from Spotify, starts it, and shows and controls what it
-plays. Your playlists, albums and liked songs are in it, and so is search. Media keys are not. It is
-meant for Mac, Linux and Windows, and so far has only run on a Mac. See
+plays. Your playlists, albums and liked songs are in it, and so is search. On a Mac, the media keys
+and the player in the menu bar work too. It is meant for Mac, Linux and Windows, and so far has only run on a Mac. See
 [the architecture](docs/architecture.md) for the plan.
 
 ## Run it

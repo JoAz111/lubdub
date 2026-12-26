@@ -1,0 +1,204 @@
+/// `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`, called from Blood without any C.
+/// What to tell macOS, and when, is adapted from Systol (see NOTICE.md).
+namespace app.panel.mac
+
+/// Any object of Apple's. Those that a call hands back live until the pool around it ends. Those
+/// that start with `alloc` are ours, until `release`.
+@derive(Copy) @repr(transparent) pub struct Obj { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service Center {
+    @objc_class("MPNowPlayingInfoCenter") fn info_class() -> objc.ObjcClass
+    @objc("defaultCenter") fn info(c: objc.ObjcClass) -> Option<Obj>
+    @objc("nowPlayingInfo") fn shown(info: Obj) -> Option<Obj>
+    @objc("setNowPlayingInfo:") fn show(info: Obj, facts: Option<Obj>)
+    @objc("setPlaybackState:") fn set_state(info: Obj, state: u64)
+
+    @objc_class("MPRemoteCommandCenter") fn commands_class() -> objc.ObjcClass
+    @objc("sharedCommandCenter") fn commands(c: objc.ObjcClass) -> Option<Obj>
+    @objc("playCommand") fn play(commands: Obj) -> Option<Obj>
+    @objc("pauseCommand") fn pause(commands: Obj) -> Option<Obj>
+    @objc("togglePlayPauseCommand") fn toggle(commands: Obj) -> Option<Obj>
+    @objc("nextTrackCommand") fn next(commands: Obj) -> Option<Obj>
+    @objc("previousTrackCommand") fn previous(commands: Obj) -> Option<Obj>
+    @objc("changePlaybackPositionCommand") fn seek(commands: Obj) -> Option<Obj>
+    @objc("addTargetWithHandler:")
+    fn listen(command: Obj, handler: objc.ObjcBlock<fn(Obj) -> i64>) -> Option<Obj>
+    @objc("positionTime") fn position_s(event: Obj) -> f64
+    @objc_block("repeatable") fn handler(f: Obj -> i64) -> objc.ObjcBlock<fn(Obj) -> i64>
+}
+
+/// The names of the facts. Each symbol is the place where Apple keeps the name.
+@target(os: "macos")
+pub extern service Names {
+    @c_symbol("MPMediaItemPropertyTitle") fn title() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyArtist") fn artist() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyAlbumTitle") fn album() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyPlaybackDuration") fn length() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyArtwork") fn artwork() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyElapsedPlaybackTime") fn elapsed() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyPlaybackRate") fn rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyExternalContentIdentifier")
+    fn content() -> std.ffi.Ptr<Obj>
+}
+
+@target(os: "macos")
+pub extern service Things {
+    @objc("alloc") fn alloc(c: objc.ObjcClass) -> Option<Obj>
+    @objc("autorelease") fn autorelease(o: Obj) -> Option<Obj>
+    @objc("isEqual:") fn is_equal(a: Obj, b: Obj) -> bool
+    @objc_class("NSMutableDictionary") fn facts_class() -> objc.ObjcClass
+    @objc("dictionary") fn facts(c: objc.ObjcClass) -> Option<Obj>
+    @objc("dictionaryWithDictionary:") fn copied(c: objc.ObjcClass, of: Obj) -> Option<Obj>
+    @objc("setObject:forKey:") fn put(facts: Obj, value: Obj, name: Obj)
+    @objc("objectForKey:") fn get(facts: Obj, name: Obj) -> Option<Obj>
+    @objc_class("NSString") fn text_class() -> objc.ObjcClass
+    @objc("initWithBytes:length:encoding:")
+    fn text(raw: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<Obj>
+    @objc_class("NSNumber") fn number_class() -> objc.ObjcClass
+    @objc("numberWithDouble:") fn number(c: objc.ObjcClass, n: f64) -> Option<Obj>
+    @objc_class("NSData") fn data_class() -> objc.ObjcClass
+    @objc("dataWithBytes:length:")
+    fn data(c: objc.ObjcClass, @ptr bytes: [u8], len: u64) -> Option<Obj>
+    @objc_class("NSImage") fn picture_class() -> objc.ObjcClass
+    @objc("initWithData:") fn picture(raw: Obj, data: Obj) -> Option<Obj>
+    @objc_class("MPMediaItemArtwork") fn artwork_class() -> objc.ObjcClass
+    @objc("initWithBoundsSize:requestHandler:") fn artwork(
+        raw: Obj,
+        move size: objc.CgSize,
+        painter: objc.ObjcBlock<fn(objc.CgSize) -> Obj>,
+    ) -> Option<Obj>
+    @objc_block("repeatable")
+    fn painter(f: objc.CgSize -> Obj) -> objc.ObjcBlock<fn(objc.CgSize) -> Obj>
+    fn tie(to: Obj, name: objc.ObjcSel, what: Obj, policy: u64) = "objc_setAssociatedObject"
+}
+
+pub bundle Apple = {
+    Center,
+    Names,
+    Things,
+    app.platform.Rope,
+    app.panel.Posix,
+    objc.AutoreleasePool,
+    objc.BlockRuntime,
+    objc.BlockSys,
+    objc.Runtime,
+    std.Unsafe,
+}
+
+priv const UTF8: u64 = 4
+/// `OBJC_ASSOCIATION_RETAIN`
+priv const KEEP: u64 = 0x301
+/// `MPNowPlayingPlaybackState`
+priv const PLAYING: u64 = 1
+priv const PAUSED: u64 = 2
+priv const STOPPED: u64 = 3
+/// `MPRemoteCommandHandlerStatus`
+priv const DONE: i64 = 0
+priv const FAILED: i64 = 200
+/// No song is as long as this. It keeps a wild number from macOS out of the sum.
+priv const LONGEST_S: f64 = 1e7
+
+/// macOS calls the handlers on a thread of its own, so they only leave the key on the road.
+pub fn listen(road: app.panel.Road, window: u64) needs { Apple } {
+    objc.with_autorelease_pool() {
+        let .Some(all) = Center.commands(Center.commands_class()) else { return }
+        answer(Center.play(all), .Play, road, window)
+        answer(Center.pause(all), .Pause, road, window)
+        answer(Center.toggle(all), .Toggle, road, window)
+        answer(Center.next(all), .Next, road, window)
+        answer(Center.previous(all), .Previous, road, window)
+        answer(Center.seek(all), .Seek { ms: 0 }, road, window)
+    }
+}
+
+priv fn answer(command: Option<Obj>, key: core.player.Key, road: app.panel.Road, window: u64)
+    needs { Apple }
+{
+    let .Some(c) = command else { return }
+    let handler = Center.handler() { event =>
+        let pressed = key
+        if key is .Seek { .. } {
+            let s = Center.position_s(event)
+            // Also false for what is no number.
+            if !(s >= 0.0 && s < LONGEST_S) { return FAILED }
+            pressed = .Seek { ms: (s * 1000.0).to_u64() }
+        }
+        if !road.send(pressed) { return FAILED }
+        let _ = app.platform.Rope.post_event(window, app.bell.RING, 0, 0, 0)
+        DONE
+    }
+    // macOS keeps its own copy.
+    defer objc.block_release(move handler)
+    let _ = Center.listen(c, handler)
+}
+
+priv fn text(s: str) -> Option<Obj> needs { Apple } {
+    Things.autorelease(Things.text(Things.alloc(Things.text_class())?, s, s.len(), UTF8)?)
+}
+
+priv fn put(facts: Obj, name: std.ffi.Ptr<Obj>, value: Option<Obj>) needs { Apple } {
+    if value is .Some(v) { Things.put(facts, v, name.read()) }
+}
+
+priv fn seconds(ms: u64) -> Option<Obj> needs { Apple } {
+    Things.number(Things.number_class(), ms.to_f64() / 1000.0)
+}
+
+/// The facts that macOS shows now, when they are about the cover at `art`.
+priv fn facts_about(info: Obj, art: Obj) -> Option<Obj> needs { Apple } {
+    let now = Center.shown(info)?
+    if !Things.is_equal(Things.get(now, Names.content().read())?, art) { return .None }
+    Things.copied(Things.facts_class(), now)
+}
+
+/// The sound comes from another program, so macOS cannot find out by itself that music plays here.
+/// It sends the media keys to the app that last said so.
+pub fn show(shown: Option<core.player.Shown>) needs { Apple } {
+    objc.with_autorelease_pool() {
+        let .Some(info) = Center.info(Center.info_class()) else { return }
+        let .Some(s) = shown else {
+            Center.show(info, .None)
+            Center.set_state(info, STOPPED)
+            return
+        }
+        let .Some(art) = text(s.track.art) else { return }
+        // A cover that is already there stays.
+        let facts = facts_about(info, art) ?? Things.facts(Things.facts_class()) ?? return
+        put(facts, Names.content(), .Some(art))
+        put(facts, Names.title(), text(s.track.title))
+        put(facts, Names.artist(), text(s.track.artist))
+        put(facts, Names.album(), text(s.track.album))
+        put(facts, Names.length(), seconds(s.track.duration_ms))
+        put(facts, Names.elapsed(), seconds(s.anchor.position_ms))
+        put(facts, Names.rate(), Things.number(Things.number_class(), s.anchor.speed))
+        Center.show(info, .Some(facts))
+        Center.set_state(info, if s.playing { PLAYING } else { PAUSED })
+    }
+}
+
+/// Adds the cover, unless another song plays by now.
+pub fn paint(address: str, cover: image.Image) needs { Apple } {
+    objc.with_autorelease_pool() {
+        let .Some(info) = Center.info(Center.info_class()) else { return }
+        let .Some(art) = text(address) else { return }
+        let .Some(facts) = facts_about(info, art) else { return }
+        put(facts, Names.artwork(), artwork(cover))
+        Center.show(info, .Some(facts))
+    }
+}
+
+priv fn artwork(cover: image.Image) -> Option<Obj> needs { Apple } {
+    // Quick to write, and macOS reads it. It never leaves the memory.
+    let file = (try image.bmp_encode(cover)).ok()?
+    let data = Things.data(Things.data_class(), file, file.len())?
+    let picture = Things.picture(Things.alloc(Things.picture_class())?, data)?
+    let _ = Things.autorelease(picture)
+    let painter = Things.painter() { _ => picture }
+    defer objc.block_release(move painter)
+    let size = objc.CgSize.new(cover.w.to_f64(), cover.h.to_f64())
+    let made = Things.artwork(Things.alloc(Things.artwork_class())?, size, painter)?
+    // macOS asks for the picture whenever it likes, so the artwork keeps it alive.
+    Things.tie(made, objc.Runtime.sel_register(c"picture"), picture, KEEP)
+    Things.autorelease(made)
+}

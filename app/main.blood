@@ -58,7 +58,7 @@ priv fn sight(
 priv fn work(
     mut s: core.state.State,
     mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
-) -> bool needs { app.Outside, ui.WindowHost } {
+) -> bool needs { app.Outside, app.panel.Panel, ui.WindowHost } {
     core.state.look(mut s, app.view.in_sight(s))
     for image in std.mem.take(mut s.covers.retired) {
         let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(ui.ImageId { raw: image }) }
@@ -68,7 +68,9 @@ priv fn work(
     for parcel in move app.Outside.collect(s.now_ms) {
         match move parcel {
             .News(news) => core.state.receive(mut s, news)
-            .Picture { art, w, h, pixels } => {
+            .Picture { art, w, h, pixels } => if art.size is .Panel {
+                app.panel.Panel.paint(art.url, image.Image { w, h, pixels })
+            } else {
                 let id = ui.ImageId.none()
                 let _ = r.with_window(ui.app.MAIN) { mut window =>
                     id = window.upload_image(pixels, w.to_u64(), h.to_u64())
@@ -78,16 +80,21 @@ priv fn work(
         }
         changed = true
     }
+    // Last, so that the system hears of it in this round and not with the next message.
+    core.state.tell(mut s)
     changed
 }
 
 /// Shows the window until it closes. Returns the exit status.
-priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost } {
+priv fn play(o: Options) -> u8
+    needs { app.Outside, app.panel.Panel, std.sys.Clock, ui.WindowHost }
+{
     let opened_ms = now_ms()
     let s = core.state.State.start(opened_ms)
     if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
     let r = ui.app.Runner.open<ui.app.Main, core.state.Msg>()
     let code: u8 = 0
+    let hung: u64 = 0
     // Ends: when the window closes, or once the picture is saved.
     loop {
         // An answer may ask for more, such as the cover of a song that just came in.
@@ -95,7 +102,11 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
         for _ in 0..ROUNDS_MAX {
             if !r.is_open(ui.app.MAIN) { break }
             s.now_ms = now_ms()
-            app.Outside.hang_bell(r.window_handle(ui.app.MAIN))
+            let window = r.window_handle(ui.app.MAIN)
+            if window != hung {
+                app.Outside.hang_bell(window)
+                hung = window
+            }
             if work(mut s, mut r) { r.invalidate(ui.app.MAIN) }
             if s.outbox.is_empty() { break }
         }
@@ -126,6 +137,7 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
 
 /// What the real outside uses of this computer.
 priv bundle Computer = {
+    app.panel.Panel,
     app.platform.Rope,
     std.sys.Clock,
     std.sys.Env,
@@ -198,7 +210,15 @@ priv fn together(
 }
 
 priv bundle Everything = {
+    app.panel.Posix,
+    app.panel.mac.Center,
+    app.panel.mac.Names,
+    app.panel.mac.Things,
     app.platform.Rope,
+    objc.BlockSys,
+    objc.DarwinAutoreleasePool,
+    objc.DarwinBlockRuntime,
+    objc.Runtime,
     std.sys.Host,
     std.tasks.PoolTasks,
     ui.WindowHost,
@@ -207,14 +227,16 @@ priv bundle Everything = {
 }
 
 pub fn main() -> u8 {
-    provide { Everything } {
+    provide { std.Unsafe, Everything } {
         let o = try { cli.parse<Options>(std.os.args())? } catch { u => return cli.report(u) }
-        if o.demo {
-            return provide { app.Outside.Demo(now_ms(), o.songs) } { play(o) }
+        provide { app.panel.Panel.System(app.panel.road()) } {
+            if o.demo {
+                return provide { app.Outside.Demo(now_ms(), o.songs) } { play(o) }
+            }
+            try { live(o)? } catch { e => {
+                std.sys.Stdio.eprintln("lubdub: $e")
+                1
+            } }
         }
-        try { live(o)? } catch { e => {
-            std.sys.Stdio.eprintln("lubdub: $e")
-            1
-        } }
     }
 }

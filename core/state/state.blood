@@ -88,6 +88,8 @@ pub enum Effect {
     LoadArtist { visit: u64, artist: core.music.Collection }
     Search { visit: u64, text: str }
     LoadCover { art: core.music.Art }
+    /// Tells the system what plays, for its own panel and the media keys.
+    Show { shown: Option<core.player.Shown> }
     /// Starts Soloist, and downloads it first when it is missing.
     StartSound
     SaveKey { key: core.sound.Key }
@@ -111,6 +113,8 @@ pub enum News {
     SignInPage { url: str }
     Trouble(core.account.Trouble)
     Sound(core.sound.Sound)
+    /// A media key, or a press in the system's own panel.
+    Key(core.player.Key)
 }
 
 /// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
@@ -176,6 +180,8 @@ pub struct State {
     pub scrub: Option<u64> = .None
     /// When to stop waiting for Soloist to confirm.
     pub confirm_by_ms: Option<u64> = .None
+    /// What the system was told last.
+    pub told: Option<core.player.Shown> = .None
     pub outbox: Vec<Effect> = []
 }
 

@@ -4,8 +4,24 @@ Package {
     version: "0.0.1"
     entry: "app.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    // The call that wakes the window, which `ui` brings along. See `app.bell`.
-    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    ffi: Ffi {
+        symbols: [
+            // The call that wakes the window, which `ui` brings along. See `app.bell`.
+            "blood_ui_post_event",
+            // The system's panel and the media keys. See `app.panel`.
+            "socketpair", "send", "recv",
+            "MP*", "NS*", "_Block_copy", "objc_setAssociatedObject",
+            "defaultCenter", "nowPlayingInfo", "setNowPlayingInfo:", "setPlaybackState:",
+            "sharedCommandCenter", "playCommand", "pauseCommand", "togglePlayPauseCommand",
+            "nextTrackCommand", "previousTrackCommand", "changePlaybackPositionCommand",
+            "addTargetWithHandler:", "positionTime",
+            "alloc", "autorelease", "isEqual:", "dictionary", "dictionaryWithDictionary:",
+            "setObject:forKey:", "objectForKey:", "initWithBytes:length:encoding:",
+            "numberWithDouble:", "dataWithBytes:length:", "initWithData:",
+            "initWithBoundsSize:requestHandler:",
+        ]
+        macos: Link { frameworks: ["AppKit", "Foundation", "MediaPlayer"] }
+    }
     deps: [
         Dep { name: "core", caps: [] }
         Dep {
@@ -18,6 +34,7 @@ Package {
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
         // Only for the WebSocket to Soloist, which never leaves this computer.
         Dep {
             name: "http"

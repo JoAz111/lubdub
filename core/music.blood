@@ -4,12 +4,18 @@ namespace core.music
 /// The address of the liked songs. They are no playlist, and nothing else has this address.
 pub const LIKED: str = "spotify:collection:tracks"
 
-/// How large a cover is kept: for a row, for a card, or for the head of a page.
-@derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size { Small, Medium, Large }
+/// How large a cover is kept: for a row, for a card, for the head of a
+/// page, or for the system's own panel.
+@derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size {
+    Small
+    Medium
+    Large
+    Panel
+}
 
 /// Enough for a sharp picture at twice the points it is drawn at.
 pub fn Size.pixels(size: Size) -> u64 {
-    match size { .Small => 108, .Medium => 300, .Large => 400 }
+    match size { .Small => 108, .Medium => 300, .Large | .Panel => 400 }
 }
 
 /// One cover in one size.

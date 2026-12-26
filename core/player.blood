@@ -87,3 +87,16 @@ pub fn Player.position(p: Player, now_ms: u64) -> u64 { p.anchor.at(now_ms, p.le
 pub fn Player.hold(mut p: Player, now_ms: u64, speed: f64) {
     p.anchor = Anchor { position_ms: p.position(now_ms), stamp_ms: now_ms, speed }
 }
+
+/// A press on a media key, or in the system's own panel.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Key { Play, Pause, Toggle, Next, Previous, Seek { ms: u64 } }
+
+/// What the system is told about the song, so that it can show it outside our window.
+@derive(Eq, Show)
+pub struct Shown {
+    pub track: core.music.Track
+    pub playing: bool
+    /// Where the song is. The system moves on from there by itself.
+    pub anchor: Anchor
+}

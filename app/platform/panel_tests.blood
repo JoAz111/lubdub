@@ -1,0 +1,23 @@
+namespace app.panel
+
+test "every key comes out of the road as it went in, and a full road never waits" {
+    provide { Posix } {
+        let .Some(road) = Road.build() else {
+            assert false
+            return
+        }
+        assert road.next().is_none()
+        verify.property(seed: 3, trials: 500) { mut t =>
+            let key = t.draw<core.player.Key>()
+            road.send(key) && road.next() == .Some(key)
+        }
+        let sent: u64 = 0
+        for _ in 0..100_000 {
+            if !road.send(.Next) { break }
+            sent += 1
+        }
+        assert sent > 0 && sent < 100_000
+        for _ in 0..sent { assert road.next() == .Some(.Next) }
+        assert road.next().is_none()
+    }
+}

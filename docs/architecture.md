@@ -7,7 +7,7 @@ sign-in, playlists, saved albums, liked songs, starting a song in a list, search
 the sound quality.
 **Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
 **Not yet tried with one:** saved albums and artist pages.
-**Not built:** media keys and an installer.
+**Not built:** the media keys on Linux and Windows, and an installer.
 
 ## Goals
 
@@ -69,7 +69,7 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.wire` | The bytes of one WebSocket | Know what they mean | Built |
 | `app.covers` | Downloads and decodes covers | Touch the window | Built |
 | `app.bell` | Wakes the window from another thread | Carry anything | Built |
-| `app/platform/` | What differs per system: folders, downloads, later media keys and credentials | Contain app logic | Started |
+| `app/platform/` | What differs per system: folders, downloads, credentials, the media keys | Contain app logic | Started |
 | `app.Web` | A service: requests to Spotify through `curl` | Know what they mean | Built |
 | `app.Vault` | A service: the refresh token, in the system's own store | Hold anything else | Built, not on Windows |
 | `app.signin` | One sign-in, from Spotify's page back to us | Keep the token | Built |
@@ -135,6 +135,20 @@ run Lubdub have the same name, and the first one listed gets the song.
 
 Liked songs are no list that the Web API can start, so it gets up to 100 songs from the pressed one
 on. Soloist can't tell that they came from there, so `core.state` remembers it.
+
+## Media keys and the system's panel
+
+A Mac shows what plays in the menu bar, and sends the media keys to the app that last said that it
+plays. `core.state.tell` compares what the system was told with what is true, and sends
+`Effect.Show` only when they differ: another song, a pause, or a jump of more than a second. The
+system moves its clock by itself. `app.panel` carries it out.
+
+Presses come from a thread of the system, in a callback that may only hold plain numbers. It writes
+the key to a pair of sockets and wakes the window, which reads it as `News.Key`. Nothing waits on
+either side.
+
+Linux has MPRIS over D-Bus and Windows has System Media Transport Controls for the same purpose.
+Both fit behind the same service, `app.panel.Panel`, and are not built.
 
 ## Search
 
@@ -251,7 +265,7 @@ that it can carry a full Spotify player. Rune would mean Rust, or two pre-releas
 joined by hand-written C.
 
 What it costs: `ui` has no right-click menus, so song actions need a visible button. Media keys
-need our own native code.
+are ours too, see `app.panel`.
 
 ### Decision 3: `curl`
 
@@ -281,7 +295,7 @@ Looked at on 26 December 2026, in v0.0.23.
 | `ui.tokens.meets_aa` | Used to darken a cover's color |
 | `View.vp` | Used instead of `View.width`, which builds the whole window again on every resize |
 | `fuzzy` | Next: search your own library while you type, without asking Spotify |
-| `objc` | Next: media keys on the Mac without any C |
+| `objc` | Used for the media keys and the panel on the Mac, without any C |
 | `ui.kit` tooltips and menus | Next: names for the buttons, and actions for a song |
 | `ui.web` | Later: the demo in a browser |
 | `post_event` | Wakes the window from a thread, shared the way that Blood's own terminal does it |
@@ -307,4 +321,4 @@ The window shows and controls what Soloist plays. It passes when:
 **2. Your library.** Done. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
 playlist.
 
-**3. Everyday use.** Search is done. Then media keys, the queue, the cache, an app icon and an installer.
+**3. Everyday use.** Search and the media keys on the Mac are done. Then the queue, the cache, an app icon and an installer.
