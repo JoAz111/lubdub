@@ -11,6 +11,14 @@ priv struct Options {
     find: Option<str>,
     @cli.Command(help: "Open this at the start, by its address, if the first page leads there")
     open: Option<str>,
+    @cli.Command(help: "Show the page of the song that plays at the start")
+    now: bool,
+    @cli.Command(help: "Open the menu of the song that plays at the start")
+    menu: bool,
+    @cli.Command(help: "How wide the window is at the start, from 860", default: "1160")
+    width: u64,
+    @cli.Command(help: "How tall the window is at the start, from 540", default: "760")
+    height: u64,
     @cli.Command(help: "How many songs each list of the demo has", default: "14")
     songs: u64,
     @cli.Command(help: "Play an invented library, without Spotify or sound")
@@ -19,21 +27,31 @@ priv struct Options {
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
 
+/// The smallest window that everything fits into.
+priv const LEAST: ui.app.Size = ui.app.Size { w: 860.0, h: 540.0 }
+
+priv fn first_size(o: Options) -> ui.app.Size {
+    ui.app.Size {
+        w: std.num.max(o.width.to_f32(), LEAST.w),
+        h: std.num.max(o.height.to_f32(), LEAST.h),
+    }
+}
+
 priv fn shell(
     s: core.state.State,
-    shot: bool,
+    o: Options,
     mut sh: ui.app.Shell<ui.app.Main, core.state.Msg>,
 ) {
     sh.window_with(ui.app.MAIN, "Lubdub", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: 1160.0, h: 760.0 },
-            min: .Some(ui.app.Size { w: 860.0, h: 540.0 }),
+            initial_size: first_size(o),
+            min: .Some(LEAST),
             toolbar: .Unified {},
         }
         capacity: 1024
     })
     // Each message draws the window again, so nothing repeats without a reason.
-    let rest: Option<u64> = if shot { Option.Some(250) } else { s.rest_ms() }
+    let rest: Option<u64> = if o.shot.is_some() { Option.Some(250) } else { s.rest_ms() }
     if rest is .Some(ms) { sh.every("tick", std.time.millis(ms.to_i64()), .Tick) }
 }
 
@@ -51,6 +69,7 @@ priv fn sight(
     let seen = core.state.Sight {
         y: slot.session.scene.eph.scroll_of(app.view.rows_id(s)),
         h: slot.session.scene.vp().h,
+        menu: app.view.menu_place(s, slot.session.scene),
     }
     r.restore_slot(at, move slot)
     seen
@@ -65,7 +84,14 @@ priv fn work(
     for image in std.mem.take(mut s.covers.retired) {
         let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(ui.ImageId { raw: image }) }
     }
-    for effect in move std.mem.take(mut s.outbox) { app.Outside.ask(effect, s.now_ms) }
+    for effect in move std.mem.take(mut s.outbox) {
+        if effect is .Copy { text } {
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
+            if !copied { core.state.receive(mut s, .Trouble(.NotCopied)) }
+        }
+        app.Outside.ask(effect, s.now_ms)
+    }
     let changed = false
     for parcel in move app.Outside.collect(s.now_ms) {
         match move parcel {
@@ -87,14 +113,22 @@ priv fn work(
     changed
 }
 
+/// The state at the start, on the page that the listener asked for.
+priv fn first_state(o: Options, now_ms: u64) -> core.state.State {
+    let s = core.state.State.start(now_ms)
+    if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
+    if o.now { core.state.update(mut s, .ShowNow) }
+    s
+}
+
 /// Shows the window until it closes. Returns the exit status.
 priv fn play(o: Options) -> u8
     needs { app.Outside, app.panel.Panel, std.sys.Clock, ui.WindowHost }
 {
     let opened_ms = now_ms()
-    let s = core.state.State.start(opened_ms)
-    if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
+    let s = first_state(o, opened_ms)
     let wish = o.open.clone()
+    let wants_menu = o.menu
     // A picture disturbs nobody, and is drawn with all its letters at once.
     let r = if o.shot.is_some() { ui.app.Runner.open_headless<ui.app.Main, core.state.Msg>() }
         else { ui.app.Runner.open<ui.app.Main, core.state.Msg>() }
@@ -119,17 +153,19 @@ priv fn play(o: Options) -> u8
             core.state.update(mut s, .Open { uri })
             continue
         }
-        let before = app.view.in_sight(s)
-        s.sight = sight(s, mut r)
-        if app.view.in_sight(s) != before { r.invalidate(ui.app.MAIN) }
+        // Its button has to be drawn before it can open beside it.
+        if wants_menu && wish.is_none() { core.state.update(mut s, .Menu { spot: .Playing }) }
+        let before = (app.view.in_sight(s), s.sight.menu)
+        core.state.see(mut s, sight(s, mut r))
+        if s.menu.is_some() { wants_menu = false }
+        if (app.view.in_sight(s), s.sight.menu) != before { r.invalidate(ui.app.MAIN) }
         let going = r.next(
             mut s,
-            { s, mut sh => shell(s, o.shot.is_some(), mut sh) },
+            { s, mut sh => shell(s, o, mut sh) },
             { _, s, mut v => app.view.draw(s, mut v) },
             { mut s, move msg, mut cmds =>
                 s.now_ms = now_ms()
-                if msg is .Find { cmds.focus(app.view.search_id()) }
-                core.state.update(mut s, msg)
+                app.view.hear(mut s, msg, mut cmds)
             },
         )
         if !going { break }

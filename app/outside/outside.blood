@@ -56,6 +56,12 @@ pub layer Outside.Live(
             .LoadHome { visit, range } => library.tell(.Home { visit, range })
             .LoadArtist { visit, artist } => library.tell(.Artist { visit, artist })
             .Search { visit, text } => library.tell(.Search { visit, text })
+            // A lost one would leave a heart that lies.
+            .Keep { thing, on } => if !library.try_tell(.Keep { thing: thing.clone(), on }) {
+                Mail.post(.News(.NotKept { thing, on }))
+            }
+            // The window does this one itself.
+            .Copy { .. } => {}
             .StartSound => link.tell(.Start)
             .SaveKey { key } => link.tell(.SaveKey { key })
             .Show { shown } => app.panel.Panel.show(shown)

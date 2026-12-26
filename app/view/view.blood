@@ -122,6 +122,11 @@ priv fn nav_item(
     }
 }
 
+priv fn side_heading(mut v: ui.View<core.state.Msg>, text: str) {
+    let st = ink(mut v, font(11.0, app.look.SEMIBOLD), app.look.FAINT)
+    v.row(text, ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v => v.text("t", text, st) }
+}
+
 priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     v.col("side", ui.Box { w: .Fixed(app.look.SIDEBAR_W), h: .Fill, style: ground }) { mut v =>
@@ -153,11 +158,11 @@ priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         v.scroll("lists", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
             for i in 0..s.library.len() {
                 let c = s.library[i]
-                let is_first = i == 0 || !(s.library[i - 1].kind() is .Album)
-                if c.kind() is .Album && is_first {
-                    let st = ink(mut v, font(11.0, app.look.SEMIBOLD), app.look.FAINT)
-                    v.row("albums", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
-                        v.text("t", "Your albums", st)
+                if i == 0 || s.library[i - 1].kind() != c.kind() {
+                    match c.kind() {
+                        .Album => side_heading(mut v, "Your albums")
+                        .Artist => side_heading(mut v, "Your artists")
+                        .Liked | .Playlist => {}
                     }
                 }
                 side_item(s, c, i, mut v)
@@ -195,7 +200,7 @@ priv fn rows_key(s: core.state.State) -> str {
 
 /// The list of songs that scrolls on the open page.
 pub fn rows_id(s: core.state.State) -> ui.Id {
-    ui.key("root").child("top").child("page").child(rows_key(s))
+    ui.key("window").child("root").child("top").child("page").child(rows_key(s))
 }
 
 /// How long a list takes: `46 min`, or `3 h 20 min`.
@@ -237,16 +242,22 @@ priv fn hero(
             // An artist plays as a whole, and so does a list whose songs we do not know.
             let whole = c.kind() is .Artist || s.tracks.is_empty()
             let on = here && s.player.is_playing()
-            play_button(
-                mut v,
-                "play",
-                on,
-                if on { "Pause" } else { "Play ${c.title}" },
-                48.0,
-                app.look.INK,
-                app.look.GROUND,
-                if here { .Toggle } else if whole { .PlayAll } else { .PlayRow { at: 0 } },
-            )
+            v.row("go", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                play_button(
+                    mut v,
+                    "play",
+                    on,
+                    if on { "Pause" } else { "Play ${c.title}" },
+                    48.0,
+                    app.look.INK,
+                    app.look.GROUND,
+                    if here { .Toggle } else if whole { .PlayAll } else { .PlayRow { at: 0 } },
+                )
+                // The liked songs can neither be dropped nor passed on.
+                if !s.deeds(.List(c.clone())).is_empty() {
+                    tools(mut v, s, .Head, c.uri, c.title, false)
+                }
+            }
         }
     }
 }
@@ -280,13 +291,12 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
             inherit_hover: true,
         }
     )
-    let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
     let in_album = s.page is .List { list } && list.kind() is .Album
     // The album goes first when there is little room, and on its own page it says nothing new.
     let album_w: f32 = if width > 620.0 && !in_album { width * 0.3 } else { 0.0 }
-    // Less the padding, the cover, the button, the time and the gaps between them.
+    // Less the padding, the cover, the tools, the time and the gaps between them.
     let gaps: f32 = if album_w > 0.0 { 4.0 } else { 3.0 }
-    let title_w = width - 24.0 - 40.0 - 32.0 - 48.0 - gaps * 14.0 - album_w
+    let title_w = width - 24.0 - 40.0 - TOOLS - 48.0 - gaps * 14.0 - album_w
     v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(app.look.ROW_H) }) { mut v =>
         v.on_click(.PlayRow { at: i })
         v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
@@ -313,84 +323,9 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
                     links(mut v, "t", [t.album.clone()], album_w, font(13.0), app.look.MUTED)
                 }
             }
-            v.stack("shy", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: shy }) { mut v =>
-                symbol(
-                    mut v,
-                    "add",
-                    "text.badge.plus",
-                    "Add ${t.title} to the queue",
-                    32.0,
-                    13.0,
-                    app.look.INK,
-                    .Enqueue { at: i },
-                )
-            }
+            tools(mut v, s, .Row { at: i }, t.uri, t.title, true)
             length(mut v, t.duration_ms)
         }
-    }
-}
-
-/// What plays and what comes next, while no list is open.
-priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
-    let .Some(t) = s.player.track else {
-        v.col("still", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            line(mut v, "t", "Nothing is playing", width, font(28.0, app.look.BOLD), app.look.INK)
-            v.spacer("gap", .Fill, .Fixed(8.0))
-            line(
-                mut v,
-                "how",
-                "Pick a song from a list, or search for one.",
-                width,
-                font(14.0),
-                app.look.MUTED,
-            )
-        }
-        return
-    }
-    glow(app.look.color(s.covers.of(t.art, .Large).tint), mut v)
-    v.scroll("now", ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
-        let room = width - HERO_H - 24.0
-        v.row(
-            "hero",
-            ui.Box { w: .Fixed(width), h: .Fixed(HERO_H), align: .End, gap: 24.0 },
-        ) { mut v =>
-            cover(mut v, s, "art", t.art, HERO_H, app.look.RADIUS)
-            v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
-                line(mut v, "title", t.title, room, font(40.0, app.look.BOLD), app.look.INK)
-                links(mut v, "by", t.artists, room, font(15.0), 0xd4d0da)
-                links(mut v, "album", [t.album.clone()], room, font(13.0), 0xd4d0da)
-            }
-        }
-        if s.upcoming.is_empty() { return }
-        v.spacer("gap", .Fill, .Fixed(HERO_GAP))
-        line(mut v, "next", "Up next", width, font(16.0, app.look.SEMIBOLD), app.look.INK)
-        v.spacer("gap2", .Fill, .Fixed(8.0))
-        for i in 0..std.num.min(s.upcoming.len(), NEXT_MAX) { next_row(s, i, width, mut v) }
-    }
-}
-
-/// Soloist tells of ten by itself.
-priv const NEXT_MAX: u64 = 10
-
-priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
-    let t = s.upcoming[i]
-    let names_w = width - 24.0 - 40.0 - 14.0 - 48.0 - 14.0
-    v.row_ix(
-        i,
-        ui.Box {
-            w: .Fixed(width),
-            h: .Fixed(app.look.ROW_H),
-            align: .Center,
-            gap: 14.0,
-            pad: ui.Insets.xy(12.0, 0.0),
-        },
-    ) { mut v =>
-        cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
-        v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
-            line(mut v, "title", t.title, names_w, font(14.0, app.look.MEDIUM), app.look.INK)
-            links(mut v, "by", t.artists, names_w, font(12.0), app.look.MUTED)
-        }
-        length(mut v, t.duration_ms)
     }
 }
 
@@ -479,7 +414,8 @@ priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
     let p = s.player
-    let wing: f32 = 260.0
+    let wing: f32 = if v.vp().w > 1000.0 { 300.0 } else { 260.0 }
+    let names_w = wing - 54.0 - TOOLS - 2.0 * 12.0
     let middle = v.vp().w - wing * 2.0 - 40.0
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed(app.look.BAR_H), style: ground }) { mut v =>
         v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
@@ -490,18 +426,19 @@ priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             v.row("song", ui.Box { w: .Fixed(wing), align: .Center, gap: 12.0 }) { mut v =>
                 let .Some(t) = p.track else { return }
                 cover(mut v, s, "art", t.art, 54.0, app.look.RADIUS_SMALL)
-                v.col("names", ui.Box { w: .Fixed(wing - 66.0), gap: 3.0 }) { mut v =>
+                v.col("names", ui.Box { w: .Fixed(names_w), gap: 3.0 }) { mut v =>
                     // As everywhere, the song leads to its album.
                     links(
                         mut v,
                         "title",
                         [core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }],
-                        wing - 66.0,
+                        names_w,
                         font(13.0, app.look.SEMIBOLD),
                         app.look.INK,
                     )
-                    links(mut v, "by", t.artists, wing - 66.0, font(12.0), app.look.MUTED)
+                    links(mut v, "by", t.artists, names_w, font(12.0), app.look.MUTED)
                 }
+                tools(mut v, s, .Playing, t.uri, t.title, false)
             }
             v.col("middle", ui.Box { w: .Fixed(middle), align: .Center, gap: 4.0 }) { mut v =>
                 controls(s, mut v)
@@ -609,6 +546,13 @@ priv fn seek(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
 }
 
 pub fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        whole(s, mut v)
+        menu(s, mut v)
+    }
+}
+
+priv fn whole(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.GROUND)) })
     v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         let cmd = ui.Mods { cmd: true }

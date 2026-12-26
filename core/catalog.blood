@@ -185,6 +185,14 @@ pub fn lists(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
     collections(std.json.decode<WireLists>(json)?)
 }
 
+@derive(std.Json) priv struct WireFollowed { artists: Option<WireLists> }
+
+/// Artists that the listener follows. The next page starts after the last one of this.
+pub fn followed(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
+    let wire = std.json.decode<WireFollowed>(json)?
+    collections(wire.artists ?? WireLists { items: .None, total: .None })
+}
+
 /// A page of the albums that the listener saved.
 pub fn saved_albums(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
     let wire = std.json.decode<WireAlbums>(json)?

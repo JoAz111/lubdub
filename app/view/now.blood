@@ -1,0 +1,136 @@
+/// The page of the song that plays: its cover as large as the window allows, and what comes next
+/// beside it.
+namespace app.view
+
+/// Spotify's largest cover has 640 pixels on each side. A screen with two pixels per point already
+/// stretches it at this size, so it gets no larger.
+priv const STAGE_MAX: f32 = 640.0
+/// Above this, [[size_for]] always takes the largest cover, which is the one that is fetched.
+priv const STAGE_MIN: f32 = 240.0
+/// The names below the cover.
+priv const CAPTION_H: f32 = 104.0
+
+/// The side of the cover: less than half of the page, and never so large that the names leave it.
+priv fn stage_side(width: f32, height: f32) -> f32 {
+    let room = height - app.look.BAR_H - app.look.HEAD_H - 12.0 - app.look.GAP - CAPTION_H
+    std.num.max(std.num.min(std.num.min(width * 0.48, room), STAGE_MAX), STAGE_MIN)
+}
+
+priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let .Some(t) = s.player.track else {
+        still(width, mut v)
+        return
+    }
+    let side = stage_side(width, v.vp().h)
+    glow(app.look.color(s.covers.of(t.poster(), .Huge).tint), mut v)
+    v.row("now", ui.Box { w: .Fill, h: .Fill, gap: app.look.GAP, pad: page_pad() }) { mut v =>
+        v.col("song", ui.Box { w: .Fixed(side), h: .Fill, gap: 18.0 }) { mut v =>
+            cover(mut v, s, "art", t.poster(), side, app.look.RADIUS)
+            caption(s, t, side, mut v)
+        }
+        next_up(s, width - side - app.look.GAP, mut v)
+    }
+}
+
+priv fn still(width: f32, mut v: ui.View<core.state.Msg>) {
+    v.col("still", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        line(mut v, "t", "Nothing is playing", width, font(28.0, app.look.BOLD), app.look.INK)
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        let how = "Pick a song from a list, or search for one."
+        line(mut v, "how", how, width, font(14.0), app.look.MUTED)
+    }
+}
+
+priv fn caption(
+    s: core.state.State,
+    t: core.music.Track,
+    side: f32,
+    mut v: ui.View<core.state.Msg>,
+) {
+    let names_w = side - TOOLS - 12.0
+    let title = core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }
+    let face = font(if side < 320.0 { 22.0 } else { 28.0 }, app.look.BOLD)
+    v.col("caption", ui.Box { w: .Fixed(side), h: .Hug, gap: 4.0 }) { mut v =>
+        // The title gets the whole width, since it is the longest and matters most.
+        links(mut v, "title", [title], side, face, app.look.INK)
+        v.row("under", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("names", ui.Box { w: .Fixed(names_w), gap: 3.0 }) { mut v =>
+                links(mut v, "by", t.artists, names_w, font(15.0), 0xd4d0da)
+                links(mut v, "album", [t.album.clone()], names_w, font(13.0), app.look.MUTED)
+            }
+            tools(mut v, s, .Stage, t.uri, t.title, false)
+        }
+    }
+}
+
+/// The list that the songs come from, if the library has it.
+priv fn source(s: core.state.State) -> Option<core.music.Link> {
+    for c in s.library {
+        if s.plays(c.uri) {
+            return .Some(core.music.Link { uri: c.uri.clone(), name: c.title.clone() })
+        }
+    }
+    .None
+}
+
+/// Soloist tells of ten by itself.
+priv const NEXT_MAX: u64 = 10
+
+priv fn next_up(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let ground = v.style(ui.Style {
+        radius: 12.0,
+        bg: .Some(app.look.color(app.look.GROUND).with_alpha(0.55)),
+        clip_children: true,
+    })
+    v.col("next", ui.Box { w: .Fixed(width), h: .Fill, style: ground }) { mut v =>
+        let pad = ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 10.0 }
+        v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad }) { mut v =>
+            let room = width - 36.0
+            line(mut v, "t", "Next up", room, font(16.0, app.look.SEMIBOLD), app.look.INK)
+            if source(s) is .Some(from) {
+                links(mut v, "from", [from], room, font(12.0), app.look.MUTED)
+            }
+        }
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+            for i in 0..std.num.min(s.upcoming.len(), NEXT_MAX) {
+                next_row(s, i, width - 12.0, mut v)
+            }
+            if s.upcoming.is_empty() {
+                v.row("none", ui.Box { pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    say(mut v, "t", "Nothing else is waiting.", app.look.MUTED)
+                }
+            }
+        }
+    }
+}
+
+/// Soloist can only go on by one song, so a press opens the menu instead of playing this one.
+priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+    let t = s.upcoming[i]
+    let paper = app.look.color(app.look.INK)
+    let lit = v.style(ui.Style {
+        radius: 8.0,
+        bg: .Some(paper.with_alpha(0.0)),
+        hover_bg: .Some(paper.with_alpha(LIT * 1.4)),
+        inherit_hover: true,
+    })
+    // The time goes first when there is little room.
+    let time_w: f32 = if width > 360.0 { 48.0 + 12.0 } else { 0.0 }
+    let names_w = width - 24.0 - 40.0 - TOOLS - 2.0 * 12.0 - time_w
+    v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(app.look.ROW_H) }) { mut v =>
+        v.on_click(.Menu { spot: .Upcoming { at: i } })
+        v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
+        v.row(
+            "row",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) },
+        ) { mut v =>
+            cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+            v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
+                line(mut v, "title", t.title, names_w, font(14.0, app.look.MEDIUM), app.look.INK)
+                links(mut v, "by", t.artists, names_w, font(12.0), app.look.MUTED)
+            }
+            tools(mut v, s, .Upcoming { at: i }, t.uri, t.title, true)
+            if time_w > 0.0 { length(mut v, t.duration_ms) }
+        }
+    }
+}

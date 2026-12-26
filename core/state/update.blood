@@ -108,6 +108,9 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     if account is .Browser { return }
     // Someone else may be next.
     s.library = []
+    s.complete = []
+    s.likes = .None
+    s.pledges = []
     s.query = ""
     s.known = []
     turn_to(mut s, .Home)
@@ -153,9 +156,12 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .Open { uri } => if find(s, uri) is .Some(list) { open(mut s, list) }
         .PlayRow { at } => play_row(mut s, at)
-        .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
-            press(mut s, .Enqueue { uri: t.uri })
-        }
+        .Heart { spot } => turn_heart(mut s, spot)
+        .Menu { spot } => open_menu(mut s, spot)
+        .CloseMenu => s.menu = .None
+        // Nothing that we remember: the window has the focus.
+        .Line { .. } => {}
+        .Pick { at } => pick(mut s, at)
         .Toggle => toggle(mut s)
         .Next => press(mut s, .Next)
         .Previous => press(mut s, .Previous)

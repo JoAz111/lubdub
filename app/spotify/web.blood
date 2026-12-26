@@ -2,7 +2,7 @@
 /// audited yet.
 namespace app
 
-@derive(Copy, Eq, Show) pub enum Method { Get, Put, Post }
+@derive(Copy, Eq, Show) pub enum Method { Get, Put, Post, Delete }
 
 /// It has no [[std.Show]], because it holds the token.
 @derive(Eq)
@@ -62,6 +62,7 @@ pub fn config(requests: Vec<Request>) -> str {
         match r.method {
             .Get => {}
             .Put => out.push("request = \"PUT\"\ndata = ${quoted(r.body)}\n")
+            .Delete => out.push("request = \"DELETE\"\n")
             .Post => out.push("request = \"POST\"\ndata = ${quoted(r.body)}\n")
         }
         out.push("write-out = \"$MARK%{http_code} %header{retry-after}\\n\"\n")

@@ -8,7 +8,8 @@ priv const SONG: str = r#"{
         "identity": {"name": "My \"Song\""},
         "visual_identity": {"cover": [
             {"url": "https://i/s", "size": "small"},
-            {"url": "https://i/l", "size": "large"}
+            {"url": "https://i/l", "size": "large"},
+            {"url": "https://i/xl", "size": "xlarge"}
         ]},
         "parent": {"entity": {
             "uri": "spotify:album:b",
@@ -63,6 +64,7 @@ test "a snapshot is read in full" {
         artists: [core.music.Link { name: "Ada" }, core.music.Link { name: "Bo" }],
         album: core.music.Link { uri: "spotify:album:b", name: "Album" },
         art: "https://i/l",
+        large: "https://i/xl",
         duration_ms: 210_000,
     }
     let player = core.player.Player {

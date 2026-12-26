@@ -4,7 +4,7 @@ namespace app.view
 
 /// The field for the search, for a shortcut that goes there.
 pub fn search_id() -> ui.Id {
-    ui.key("root").child("top").child("side").child("find").child("text")
+    ui.key("window").child("root").child("top").child("side").child("find").child("text")
 }
 
 priv fn search_field(s: core.state.State, mut v: ui.View<core.state.Msg>) {

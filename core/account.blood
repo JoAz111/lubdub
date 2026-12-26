@@ -35,6 +35,8 @@ pub enum Trouble {
     NoBrowser
     NotSaved
     NotForgotten
+    /// The system did not take the link.
+    NotCopied
     Premium
     /// Spotify does not list our player.
     NoPlayer
@@ -57,6 +59,7 @@ pub fn Trouble.advice(t: Trouble) -> str {
         .NoBrowser => "Your browser did not open."
         .NotSaved => "The sign-in could not be saved. You will have to sign in again next time."
         .NotForgotten => "Part of your account is still on this computer. Sign out once more."
+        .NotCopied => "The link could not be copied. Try again."
         .Premium => "Spotify plays single songs only with Premium."
         .NoPlayer => "Spotify does not see the player yet. Try again in a moment."
         .Permission => "Lubdub needs your permission for this. Sign in once more."

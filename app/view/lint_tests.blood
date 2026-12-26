@@ -45,5 +45,22 @@ test "every page is laid out well and can be read, in every size" {
     core.state.update(mut s, .ShowNow)
     settle(mut s, mut stage)
     all.append_move(flaws(s.clone(), "now"))
+    for spot in [core.state.Spot.Playing, .Upcoming { at: 1 }] {
+        core.state.update(mut s, .Menu { spot })
+        s.sight.menu = .Some(core.state.Place { x: 400.0, top: 500.0, bottom: 532.0 })
+        all.append_move(flaws(s.clone(), "menu"))
+    }
+    core.state.update(mut s, .CloseMenu)
+    s.player.track = .Some(core.music.Track {
+        uri: "spotify:track:long",
+        title: "A title that is far too long for any window that we allow, and goes on and on",
+        artists: [core.music.Link { uri: "spotify:artist:$i", name: "Artist $i" } for i in 0..9u64],
+        album: core.music.Link { uri: "spotify:album:long", name: "An album of the same length" },
+    })
+    all.append_move(flaws(s.clone(), "long names"))
+    s.upcoming = []
+    all.append_move(flaws(s.clone(), "nothing next"))
+    s.player.track = .None
+    all.append_move(flaws(s.clone(), "nothing playing"))
     assert std.text.join(all, "\n") == ""
 }

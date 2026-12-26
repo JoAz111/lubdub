@@ -69,6 +69,30 @@ pub fn Shelf.keep_tracks(s: Shelf, uri: str, songs: Songs)
     s.write(file_of(uri), std.json.encode(songs))
 }
 
+/// Puts one song into the saved liked songs, or takes it out, so that the next start finds them as
+/// Spotify has them.
+pub fn Shelf.like(s: Shelf, t: core.music.Track, on: bool)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let .Some(songs) = s.tracks(core.music.LIKED) else { return }
+    let before = songs.tracks.len()
+    core.music.keep_song(mut songs.tracks, t, on)
+    // Some of the total may be songs that Spotify no longer has, and which are not in the list.
+    songs.total = (songs.total + songs.tracks.len()).saturating_sub(before)
+    s.keep_tracks(core.music.LIKED, songs)
+}
+
+/// The same for an album or an artist, and the saved library.
+pub fn Shelf.save(s: Shelf, c: core.music.Collection, on: bool)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let all = s.library()
+    // None was saved yet. One with only this in it would look like a whole library.
+    if all.is_empty() { return }
+    core.music.keep_list(mut all, c, on)
+    s.keep_library(all)
+}
+
 /// Drops the lists of whoever signed out. Says whether they are gone.
 pub fn Shelf.clear(s: Shelf) -> bool needs { std.sys.Fs } {
     let .Some(at) = s.at else { return true }

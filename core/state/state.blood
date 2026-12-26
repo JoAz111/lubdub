@@ -20,7 +20,14 @@ pub enum Msg {
     Tick
     Open { uri: str }
     PlayRow { at: u64 }
-    Enqueue { at: u64 }
+    /// Keeps what is there, or no longer.
+    Heart { spot: Spot }
+    Menu { spot: Spot }
+    CloseMenu
+    /// The arrow keys went to line `at` of the open menu. The window moves its focus there.
+    Line { at: u64 }
+    /// Does what line `at` of the open menu says.
+    Pick { at: u64 }
     Toggle
     Next
     Previous
@@ -92,6 +99,10 @@ pub enum Effect {
     /// An artist's albums and best known songs.
     LoadArtist { visit: u64, artist: core.music.Collection }
     Search { visit: u64, text: str }
+    /// Tells Spotify that the listener keeps it, or no longer.
+    Keep { thing: core.music.Thing, on: bool }
+    /// Puts `text` where a paste takes it from.
+    Copy { text: str }
     LoadCover { art: core.music.Art }
     /// Tells the system what plays, for its own panel and the media keys.
     Show { shown: Option<core.player.Shown> }
@@ -106,7 +117,14 @@ pub enum Effect {
 @derive(Eq, Show, std.Draw)
 pub enum News {
     Soloist(core.soloist.Event)
-    Library { items: Vec<core.music.Collection> }
+    /// The lists of the listener. Of the `complete` kinds, nothing is missing.
+    Library { items: Vec<core.music.Collection>, complete: Vec<core.music.Kind> }
+    /// Every song that the listener likes.
+    Likes { uris: Vec<str> }
+    /// Spotify did what [[Effect.Keep]] asked for.
+    Kept { uri: str, on: bool }
+    /// Spotify did not take a [[Effect.Keep]].
+    NotKept { thing: core.music.Thing, on: bool }
     /// Songs of a list, from `offset` on. 0 replaces what was there.
     Tracks { visit: u64, offset: u64, tracks: Vec<core.music.Track>, more: bool }
     Found { visit: u64, found: core.music.Found }
@@ -127,7 +145,16 @@ pub enum News {
 }
 
 /// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
-@derive(Copy, Eq, Show) pub struct Sight { pub y: f32 = 0.0, pub h: f32 = 0.0 }
+@derive(Copy, Eq, Show)
+pub struct Sight {
+    pub y: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The button that the open menu belongs to. `.None` until it was looked up.
+    pub menu: Option<Place> = .None
+}
+
+/// A button in the window: its left, top and bottom edge.
+@derive(Copy, Eq, Show) pub struct Place { pub x: f32, pub top: f32, pub bottom: f32 }
 
 @derive(Copy, Eq, Show) pub enum Load { Waiting, Ready, Failed }
 
@@ -156,6 +183,13 @@ pub struct State {
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
+    /// The kinds of which [[library]] holds all. Only of these we know what is not kept.
+    pub complete: Vec<core.music.Kind> = []
+    /// The addresses of the liked songs. `.None` until we know them.
+    pub likes: Option<std.Set<str>> = .None
+    /// Changes on their way to Spotify, the oldest first.
+    pub pledges: Vec<Pledge> = []
+    pub menu: Option<Menu> = .None
     pub page: Page = .Home
     pub range: Range = .Month
     /// The pages before this one, the last one at the end.
@@ -263,7 +297,10 @@ pub fn State.is_sound(s: State) -> bool {
     let still = s.sound is .Ready || !s.player.is_playing()
     let full = s.outbox.len() <= OUTBOX_MAX
     let short = s.history.len() <= HISTORY_MAX && s.known.len() <= KNOWN_MAX
-    scrub_fits && songs_fit && still && full && short && s.covers.is_sound()
+    let few = s.pledges.len() <= PLEDGES_MAX
+    // An empty one could only be closed.
+    let useful = if s.menu is .Some(m) { !m.deeds.is_empty() } else { true }
+    scrub_fits && songs_fit && still && full && short && few && useful && s.covers.is_sound()
 }
 
 /// The only way into the outbox.

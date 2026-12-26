@@ -5,17 +5,18 @@ namespace core.music
 pub const LIKED: str = "spotify:collection:tracks"
 
 /// How large a cover is kept: for a row, for a card, for the head of a
-/// page, or for the system's own panel.
+/// page, for the page of the song that plays, or for the system's own panel.
 @derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size {
     Small
     Medium
     Large
+    Huge
     Panel
 }
 
 /// Enough for a sharp picture at twice the points it is drawn at.
 pub fn Size.pixels(size: Size) -> u64 {
-    match size { .Small => 108, .Medium => 300, .Large | .Panel => 400 }
+    match size { .Small => 108, .Medium => 300, .Huge => 640, .Large | .Panel => 400 }
 }
 
 /// One cover in one size.
@@ -34,7 +35,14 @@ pub struct Track {
     pub album: Link = Link {}
     /// Address of the cover, or empty.
     pub art: str = ""
+    /// The same cover, larger. Only Soloist tells it, for the song that plays.
+    pub large: str = ""
     pub duration_ms: u64 = 0
+}
+
+/// The best cover we know of.
+pub fn Track.poster(t: Track) -> str {
+    if t.large.is_empty() { t.art.clone() } else { t.large.clone() }
 }
 
 /// What an album is to the artist whose page it is on.
@@ -58,13 +66,75 @@ pub struct Collection {
     pub label: str = ""
 }
 
-@derive(Copy, Eq, Show) pub enum Kind { Liked, Playlist, Album, Artist }
+@derive(Copy, Eq, Show, std.Draw) pub enum Kind { Liked, Playlist, Album, Artist }
+
+/// What an address leads to.
+@derive(Copy, Eq, Show) pub enum Target { Song, Episode, List(Kind), Other }
+
+/// How the addresses of each start. Nothing else in this file takes one apart to find out.
+priv const TARGETS: [(str, Target); 6] = [
+    (LIKED, .List(.Liked)),
+    ("spotify:track:", .Song),
+    ("spotify:album:", .List(.Album)),
+    ("spotify:artist:", .List(.Artist)),
+    ("spotify:playlist:", .List(.Playlist)),
+    ("spotify:episode:", .Episode),
+]
+
+pub fn target(uri: str) -> Target {
+    for (start, target) in TARGETS { if uri.starts_with(start) { return target } }
+    .Other
+}
 
 pub fn Collection.kind(c: Collection) -> Kind {
-    if c.uri == LIKED { return .Liked }
-    if c.uri.starts_with("spotify:album:") { return .Album }
-    if c.uri.starts_with("spotify:artist:") { return .Artist }
-    .Playlist
+    match target(c.uri) { .List(kind) => kind, .Song | .Episode | .Other => .Playlist }
+}
+
+/// In which order the library shows the kinds.
+priv fn Kind.rank(k: Kind) -> u64 {
+    match k { .Liked => 0, .Playlist => 1, .Album => 2, .Artist => 3 }
+}
+
+/// Puts `c` into a library, or takes it out. The newest of its kind comes first, as Spotify has it.
+pub fn keep_list(mut all: Vec<Collection>, c: Collection, on: bool) {
+    if !on {
+        all.retain { have => have.uri != c.uri }
+        return
+    }
+    if all.any({ have => have.uri == c.uri }) { return }
+    let before = std.mem.replace(mut all, [c.clone()])
+    all.append_move(before)
+    // Keeps the order within each kind.
+    all.sort_by_key { have => have.kind().rank() }
+}
+
+/// Puts `t` in front of the liked songs, or takes it out.
+pub fn keep_song(mut all: Vec<Track>, t: Track, on: bool) {
+    if !on {
+        all.retain { have => have.uri != t.uri }
+        return
+    }
+    if all.any({ have => have.uri == t.uri }) { return }
+    let before = std.mem.replace(mut all, [t.clone()])
+    all.append_move(before)
+}
+
+/// One thing that can be kept, opened or passed on.
+@derive(Eq, Show, std.Draw) pub enum Thing { Song(Track), List(Collection) }
+
+pub fn Thing.uri(t: Thing) -> str {
+    match t { .Song(song) => song.uri.clone(), .List(list) => list.uri.clone() }
+}
+
+/// Its page on Spotify's site, for sending to someone. `.None` for what has none.
+pub fn web_page(uri: str) -> Option<str> {
+    match target(uri) {
+        .Song | .Episode | .List(.Album) | .List(.Artist) | .List(.Playlist) => {}
+        .List(.Liked) | .Other => return .None
+    }
+    let parts = uri.split(":")
+    if parts.len() != 3 || parts[2].is_empty() { return .None }
+    .Some("https://open.spotify.com/${parts[1]}/${parts[2]}")
 }
 
 /// What a search finds, what an artist has made, or what the listener played.

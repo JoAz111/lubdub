@@ -16,6 +16,7 @@ pub enum Job {
     Search { visit: u64, text: str }
     PlayIn { context: str, track: str }
     PlayThese { uris: Vec<str> }
+    Keep { thing: core.music.Thing, on: bool }
 }
 
 @derive(Copy, Eq, Show) pub enum Lane { Account, Tracks, Presses }
@@ -24,7 +25,7 @@ pub fn Job.lane(j: Job) -> Lane {
     match j {
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
-        .PlayIn { .. } | .PlayThese { .. } => .Presses
+        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } => .Presses
     }
 }
 
@@ -34,11 +35,36 @@ priv fn Job.visit(j: Job) -> Option<u64> {
         .Tracks { visit, .. } | .Home { visit, .. } => .Some(visit)
         .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .None
-        .PlayIn { .. } | .PlayThese { .. } => .None
+        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } => .None
     }
 }
 
 priv const JOBS_MAX: u64 = 64
+
+/// What the listener kept or dropped, once Spotify agreed. A list that was asked for before may
+/// come without it. Whoever holds the lock may also change the saved lists, and nobody else.
+priv struct Changes {
+    /// The last ones, the newest at the end.
+    all: Vec<core.state.Pledge> = []
+    /// How many are no longer in `all`.
+    gone: u64 = 0
+}
+
+/// Far more than anyone can press while one list loads.
+priv const CHANGES_MAX: u64 = 500
+
+priv fn Changes.add(mut c: Changes, move change: core.state.Pledge) {
+    if c.all.len() == CHANGES_MAX && c.all.try_remove(0).is_some() { c.gone += 1 }
+    c.all.push(change)
+}
+
+/// How many there were until now.
+priv fn Changes.count(c: Changes) -> u64 { c.gone + c.all.len() }
+
+/// Those that came after the first `count`.
+priv fn Changes.after(c: Changes, count: u64) -> Vec<core.state.Pledge> {
+    c.all.slice(std.num.min(count.saturating_sub(c.gone), c.all.len()), c.all.len())
+}
 
 /// Where the window leaves its jobs. Linear through its fields, since threads share it.
 pub struct Desk {
@@ -46,6 +72,7 @@ pub struct Desk {
     priv tracks: std.sync.Channel<Job>
     priv presses: std.sync.Channel<Job>
     priv session: Mutex<app.session.Session>
+    priv changes: Mutex<Changes>
 }
 
 pub fn Desk.open() -> Desk {
@@ -54,15 +81,19 @@ pub fn Desk.open() -> Desk {
         tracks: std.sync.Channel.new(JOBS_MAX),
         presses: std.sync.Channel.new(JOBS_MAX),
         session: Mutex.new(app.session.Session.new()),
+        changes: Mutex.new(Changes {}),
     }
 }
 
 /// Never waits. A full lane loses the job: so many wait only when Spotify does not answer.
-pub fn Desk.tell(d: Desk, move job: Job) {
-    let _ = match job.lane() {
-        .Account => d.account.try_send(job)
-        .Tracks => d.tracks.try_send(job)
-        .Presses => d.presses.try_send(job)
+pub fn Desk.tell(d: Desk, move job: Job) { let _ = d.try_tell(job) }
+
+/// The same, and says whether the job was taken.
+pub fn Desk.try_tell(d: Desk, move job: Job) -> bool {
+    match job.lane() {
+        .Account => d.account.try_send(job).is_ok()
+        .Tracks => d.tracks.try_send(job).is_ok()
+        .Presses => d.presses.try_send(job).is_ok()
     }
 }
 
@@ -73,11 +104,12 @@ pub fn Desk.shut(d: Desk) {
 }
 
 pub fn Desk.release(move d: Desk) {
-    let Desk { account, tracks, presses, session } = move d
+    let Desk { account, tracks, presses, session, changes } = move d
     std.sync.Channel.release(move account)
     std.sync.Channel.release(move tracks)
     std.sync.Channel.release(move presses)
     let _ = Mutex.into_inner(move session)
+    let _ = Mutex.into_inner(move changes)
 }
 
 priv fn Desk.next(d: Desk, lane: Lane) -> Job fails { std.sync.ChannelClosed } {
@@ -141,8 +173,14 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             post(.Account(.SignedOut))
             if !gone { fail .NotForgotten }
         }
-        .Library => load_library(d, shelf)?
-        .Tracks { visit, list, keep } => load_tracks(d, shelf, visit, list, keep)?
+        .Library => {
+            let artists = load_library(d, shelf)?
+            // For the hearts. Costs one request when nothing changed.
+            load_tracks(d, shelf, .None, liked(), true)?
+            // Last, since the rest works without them.
+            if artists is .Some(why) { fail why }
+        }
+        .Tracks { visit, list, keep } => load_tracks(d, shelf, .Some(visit), list, keep)?
         // Only the newest search counts, and this one is older.
         .Search { visit, text } => if !d.is_wanted_elsewhere(.Tracks) { search(d, visit, text)? }
         .Home { visit, range } => load_home(d, shelf, visit, range)?
@@ -151,6 +189,7 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             start(d, std.json.encode(PlayIn { context_uri: context, offset: At { uri: track } }))?
         }
         .PlayThese { uris } => start(d, std.json.encode(PlayThese { uris }))?
+        .Keep { thing, on } => keep(d, shelf, thing, on)?
     }
 }
 
@@ -209,7 +248,7 @@ priv fn browse(d: Desk) -> Option<bool> needs { Tools } fails { core.account.Tro
 }
 
 priv const LISTS_PAGE: u64 = 50
-/// More than anyone can look through, of playlists and of albums.
+/// More than anyone can look through, of playlists, of albums and of artists.
 priv const LISTS_MAX: u64 = 500
 
 priv fn liked() -> core.music.Collection {
@@ -220,18 +259,115 @@ priv fn liked() -> core.music.Collection {
     }
 }
 
-/// The saved lists at once, and then what Spotify has now.
-priv fn load_library(d: Desk, shelf: app.shelf.Shelf)
+/// The kinds of which nothing is missing in `items`, which a heart has to know. `follows` says
+/// whether Spotify told us the artists.
+priv fn complete(items: Vec<core.music.Collection>, follows: bool) -> Vec<core.music.Kind> {
+    let out: Vec<core.music.Kind> = []
+    if items.count({ c => c.kind() is .Album }) < LISTS_MAX { out.push(.Album) }
+    if follows && items.count({ c => c.kind() is .Artist }) < LISTS_MAX { out.push(.Artist) }
+    out
+}
+
+priv fn artists_in(items: Vec<core.music.Collection>) -> Vec<core.music.Collection> {
+    [c.clone() for c in items if c.kind() is .Artist]
+}
+
+/// The library of the last time, as the window shows it while Spotify is asked.
+priv struct Last {
+    items: Vec<core.music.Collection> = []
+    complete: Vec<core.music.Kind> = []
+    /// How many changes there were by then.
+    count: u64 = 0
+}
+
+/// The saved lists at once, and then what Spotify has now. Gives back why the artists did not
+/// come: without them, those that were saved stay.
+priv fn load_library(d: Desk, shelf: app.shelf.Shelf) -> Option<core.account.Trouble>
     needs { Tools } fails { core.account.Trouble }
 {
-    let saved = shelf.library()
-    if saved.len() > 0 { post(.Library { items: saved.clone() }) }
+    let last = d.changes.with { mut all =>
+        let have = shelf.library()
+        // Without an artist in it, it may be from before we were allowed to ask for them.
+        let whole = complete(have, !artists_in(have).is_empty())
+        if !have.is_empty() { post(.Library { items: have.clone(), complete: whole.clone() }) }
+        Last { items: have, complete: whole, count: all.count() }
+    }
     let items: Vec<core.music.Collection> = [liked()]
     items.append_move(all_lists(d, "/me/playlists", { json => try core.catalog.lists(json) })?)
     items.append_move(all_lists(d, "/me/albums", { json => try core.catalog.saved_albums(json) })?)
-    if items == saved { return }
-    shelf.keep_library(items)
-    post(.Library { items })
+    let known = artists_in(last.items)
+    let follows = !known.is_empty()
+    let why: Option<core.account.Trouble> = .None
+    match try followed(d) {
+        .Ok(.Some(artists)) => {
+            follows = true
+            known = artists
+        }
+        .Ok(.None) => {}
+        .Err(trouble) => why = .Some(trouble)
+    }
+    items.append_move(known)
+    take_library(d, shelf, last, items, follows)
+    why
+}
+
+/// Saves and shows the library that Spotify sent, unless it is as the `last` one.
+priv fn take_library(
+    d: Desk,
+    shelf: app.shelf.Shelf,
+    last: Last,
+    move items: Vec<core.music.Collection>,
+    follows: bool,
+)
+    needs { Tools }
+{
+    d.changes.with { mut all =>
+        for change in all.after(last.count) {
+            if change.thing is .List(c) { core.music.keep_list(mut items, c, change.on) }
+        }
+        let now = complete(items, follows)
+        shelf.keep_library(items)
+        if items == last.items && now == last.complete { return }
+        post(.Library { items: items.clone(), complete: now.clone() })
+    }
+}
+
+/// The artists that the listener follows. `.None` when they never allowed us to ask.
+priv fn followed(d: Desk) -> Option<Vec<core.music.Collection>>
+    needs { Tools } fails { core.account.Trouble }
+{
+    if !app.session.may(d.session, "user-follow-read")? { return .None }
+    let items: Vec<core.music.Collection> = []
+    let after = ""
+    // Ends: each round moves on by a page, up to the most we take.
+    while items.len() < LISTS_MAX {
+        let json = get(d, "/me/following?type=artist&limit=$LISTS_PAGE$after")?
+        let page = core.catalog.followed(json) catch { std.json.Bad { .. } => fail .Garbled }
+        let is_last = page.sent < LISTS_PAGE || page.items.is_empty()
+        items.append_move(page.items)
+        if is_last { break }
+        after = "&after=${id_of(items[items.len() - 1].uri)}"
+    }
+    .Some(items)
+}
+
+/// Tells Spotify that the listener keeps it, or no longer, and then the saved lists.
+priv fn keep(d: Desk, shelf: app.shelf.Shelf, thing: core.music.Thing, on: bool)
+    needs { Tools } fails { core.account.Trouble }
+{
+    errdefer post(.NotKept { thing: thing.clone(), on })
+    let uri = thing.uri()
+    let is_artist = thing is .List(c) && c.kind() is .Artist
+    let scope = if is_artist { "user-follow-modify" } else { "user-library-modify" }
+    if !app.session.may(d.session, scope)? { fail .Permission }
+    let url = "${app.session.API}/me/library?uris=${app.signin.escaped(uri)}"
+    let method: app.Method = if on { .Put } else { .Delete }
+    let _ = app.session.call(d.session, [app.Request { url, method }])?
+    d.changes.with { mut all =>
+        all.add(core.state.Pledge { thing: thing.clone(), on })
+        match thing { .Song(t) => shelf.like(t, on), .List(c) => shelf.save(c, on) }
+        post(.Kept { uri, on })
+    }
 }
 
 /// Every page of the lists at `path`.
@@ -324,14 +460,15 @@ priv fn albums(json: str) -> core.catalog.Page<core.music.Collection>
 }
 
 /// Other albums by whoever made this one.
-priv fn load_more(d: Desk, visit: u64, album: core.music.Collection)
+priv fn load_more(d: Desk, visit: Option<u64>, album: core.music.Collection)
     needs { Tools } fails { core.account.Trouble }
 {
+    let .Some(page) = visit else { return }
     if album.by.is_empty() || album.by[0].uri.is_empty() { return }
     if d.is_wanted_elsewhere(.Tracks) { return }
     let more = albums(get(d, albums_path(id_of(album.by[0].uri), "album,single", 0))?)?.items
     more.retain { c => c.uri != album.uri }
-    post(.More { visit, albums: more })
+    post(.More { visit: page, albums: more })
 }
 
 /// How many favourites the first page shows of each kind.
@@ -397,7 +534,7 @@ priv fn address(list: core.music.Collection) -> (u64, str) {
 }
 
 /// The first songs of a list, and the list as Spotify describes it now.
-priv fn start_of(d: Desk, visit: u64, list: core.music.Collection)
+priv fn start_of(d: Desk, visit: Option<u64>, list: core.music.Collection)
     -> (core.music.Collection, core.catalog.Page<core.music.Track>)
     needs { Tools } fails { core.account.Trouble }
 {
@@ -408,24 +545,46 @@ priv fn start_of(d: Desk, visit: u64, list: core.music.Collection)
     // An album brings its songs along.
     let json = get(d, "/albums/${id_of(list.uri)}")?
     let whole = about(json)?
-    post(.About { visit, list: whole.clone() })
+    if visit is .Some(v) { post(.About { visit: v, list: whole.clone() }) }
     let page = core.catalog.album_start(json, whole) catch { std.json.Bad { .. } => fail .Garbled }
     (whole, page)
 }
 
-/// The saved songs at once. Spotify is asked only when they may have changed.
+/// Hands `tracks` to the page that waits for them, if one does.
+priv fn show(visit: Option<u64>, offset: u64, tracks: Vec<core.music.Track>, more: bool)
+    needs { app.Mail }
+{
+    if visit is .Some(v) { post(.Tracks { visit: v, offset, tracks: tracks.clone(), more }) }
+}
+
+/// The liked songs also say which hearts are full. Of a list that we cut off, we cannot say it.
+priv fn show_likes(list: core.music.Collection, tracks: Vec<core.music.Track>, total: u64)
+    needs { app.Mail }
+{
+    if !(list.kind() is .Liked) || total > TRACKS_MAX { return }
+    post(.Likes { uris: uris(tracks) })
+}
+
+priv fn uris(tracks: [core.music.Track]) -> Vec<str> { [t.uri.clone() for t in tracks] }
+
+/// The saved songs at once. Spotify is asked only when they may have changed. Without a `visit`, no
+/// page waits for them.
 priv fn load_tracks(
     d: Desk,
     shelf: app.shelf.Shelf,
-    visit: u64,
+    visit: Option<u64>,
     list: core.music.Collection,
     keep: bool,
 )
     needs { Tools } fails { core.account.Trouble }
 {
-    let saved = shelf.tracks(list.uri)
+    let (saved, count) = d.changes.with { mut all =>
+        let found = shelf.tracks(list.uri)
+        if found is .Some(have) { show_likes(list, have.tracks, have.total) }
+        (found, all.count())
+    }
     if saved is .Some(have) {
-        post(.Tracks { visit, offset: 0, tracks: have.tracks.clone(), more: false })
+        show(visit, 0, have.tracks, false)
         let is_same = !list.version.is_empty() && list.version == have.version
         if is_same {
             if list.kind() is .Album { load_more(d, visit, list)? }
@@ -433,40 +592,48 @@ priv fn load_tracks(
         }
     }
     let (whole, first) = start_of(d, visit, list)?
-    bring(d, shelf, visit, whole, saved, first, keep)?
+    bring(d, shelf, Reading { visit, keep, saved, count }, whole, first)?
     if whole.kind() is .Album { load_more(d, visit, whole)? }
+}
+
+/// What a list is read for, and what we knew of it before Spotify was asked.
+priv struct Reading {
+    /// The page that waits for it.
+    visit: Option<u64> = .None
+    /// Whether to save it for the next start.
+    keep: bool = false
+    saved: Option<app.shelf.Songs> = .None
+    /// How many changes there were by then.
+    count: u64 = 0
 }
 
 /// The songs after the `first`, in parts, and what is worth keeping.
 priv fn bring(
     d: Desk,
     shelf: app.shelf.Shelf,
-    visit: u64,
+    why: Reading,
     list: core.music.Collection,
-    saved: Option<app.shelf.Songs>,
     first: core.catalog.Page<core.music.Track>,
-    keep: bool,
 )
     needs { Tools } fails { core.account.Trouble }
 {
     let (size, path) = address(list)
     let total = std.num.min(first.total, TRACKS_MAX)
     // New liked songs come first, so a list with the same start and length is the same.
-    if saved is .Some(have) && list.version.is_empty() && have.total == first.total {
-        if have.tracks.slice(0, std.num.min(first.items.len(), have.tracks.len())) == first.items {
-            return
-        }
+    if why.saved is .Some(have) && list.version.is_empty() && have.total == first.total {
+        // Soloist may describe a song differently, so only the addresses count.
+        let start = std.num.min(first.items.len(), have.tracks.len())
+        if uris(have.tracks[0..start]) == uris(first.items) { return }
     }
     let tracks = first.items.clone()
     // Over a saved list, the new one comes in one piece, so that nothing jumps.
-    let in_parts = saved.is_none()
-    if in_parts {
-        post(.Tracks { visit, offset: 0, tracks: tracks.clone(), more: first.sent < total })
-    }
+    let in_parts = why.saved.is_none()
+    let lane: Lane = if why.visit.is_some() { .Tracks } else { .Account }
+    if in_parts { show(why.visit, 0, tracks, first.sent < total) }
     let at = if first.sent == 0 { total } else { size }
     // Ends: each round moves on by at least one page.
     while at < total {
-        if d.is_wanted_elsewhere(.Tracks) { return }
+        if d.is_wanted_elsewhere(lane) { return }
         let asks: Vec<app.Request> = []
         for _ in 0..PAGES_AT_ONCE {
             if at >= total { break }
@@ -479,14 +646,24 @@ priv fn bring(
         }
         let offset = tracks.len()
         tracks.append_cloned(part)
-        if in_parts { post(.Tracks { visit, offset, tracks: part, more: at < total }) }
+        if in_parts { show(why.visit, offset, part, at < total) }
     }
-    if keep {
-        shelf.keep_tracks(list.uri, app.shelf.Songs {
-            version: list.version.clone(), total: first.total, tracks: tracks.clone(),
-        })
+    d.changes.with { mut all =>
+        let late = if list.kind() is .Liked { all.after(why.count) } else { [] }
+        late.retain { change => change.thing is .Song(_) }
+        // What changed on the way moved the pages, and a song between two of them may be missing.
+        // So this one is not saved, and the next start asks again.
+        if why.keep && late.is_empty() {
+            shelf.keep_tracks(list.uri, app.shelf.Songs {
+                version: list.version.clone(), total: first.total, tracks: tracks.clone(),
+            })
+        }
+        for change in late {
+            if change.thing is .Song(t) { core.music.keep_song(mut tracks, t, change.on) }
+        }
+        show_likes(list, tracks, first.total)
     }
-    if !in_parts { post(.Tracks { visit, offset: 0, tracks, more: false }) }
+    if !in_parts { show(why.visit, 0, tracks, false) }
 }
 
 priv fn get(d: Desk, path: str) -> str needs { Tools } fails { core.account.Trouble } {

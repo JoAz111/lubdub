@@ -237,7 +237,13 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         .PlayThese { uris } => g.obey(.Play { uri: uris[0].clone() }, now_ms)
         .FindAccount | .SignIn { .. } => [.Account(.SignedIn)]
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
-        .LoadLibrary => [.Library { items: library() }]
+        .LoadLibrary => {
+            let items = library()
+            items.append_move([album(n) for n in 5..7u64])
+            items.push(artist(1))
+            let uris = ["spotify:track:$n" for n in [1u64, 3, 4]]
+            [.Library { items, complete: [.Album, .Artist] }, .Likes { uris }]
+        }
         .Search { visit, text } => [.Found { visit, found: find(text) }]
         .LoadHome { visit, range } => {
             let first = match range { .Month => 0u64, .HalfYear => 5, .Year => 9 }
@@ -270,7 +276,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
-        .LoadCover { .. } | .OpenPage { .. } | .Show { .. } => []
+        .Keep { thing, on } => [.Kept { uri: thing.uri(), on }]
+        .Copy { .. } | .LoadCover { .. } | .OpenPage { .. } | .Show { .. } => []
     }
 }
 

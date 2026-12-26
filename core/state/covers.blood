@@ -5,8 +5,11 @@ namespace core.state
 /// How many may be on their way at once. Few, so that a fast scroll does not leave a long line of
 /// covers that nobody looks at anymore.
 priv const LOADING_MAX: u64 = 32
-/// How many are kept. The largest take 640 KB each, and most take 46.
+/// How many are kept. Most take 46 KB, and those for the head of a page 640.
 priv const COVERS_MAX: u64 = 800
+/// How many of the largest are kept, which take 1.6 MB each: the one that plays, and those before
+/// it, for going back.
+priv const HUGE_MAX: u64 = 4
 /// How many go at once when it is full, so that this is rare.
 priv const LEAVE_AT_ONCE: u64 = 200
 
@@ -52,7 +55,11 @@ pub fn Covers.want(mut c: Covers, wanted: Vec<core.music.Art>) -> Vec<core.music
         if c.loading >= LOADING_MAX { break }
         // The same one twice.
         if c.all.contains(art) { continue }
-        if c.all.len() >= COVERS_MAX { c.retire() }
+        if c.all.len() >= COVERS_MAX { c.retire(c.all.keys(), LEAVE_AT_ONCE) }
+        if art.size is .Huge {
+            let large = [a.clone() for a in c.all.keys() if a.size is .Huge]
+            c.retire(large, (large.len() + 1).saturating_sub(HUGE_MAX))
+        }
         if c.all.len() >= COVERS_MAX { break }
         c.all.insert(art.clone(), Cover { seen: c.looks })
         c.loading += 1
@@ -61,15 +68,15 @@ pub fn Covers.want(mut c: Covers, wanted: Vec<core.music.Art>) -> Vec<core.music
     fetch
 }
 
-/// Drops those that were out of sight the longest.
-priv fn Covers.retire(mut c: Covers) {
+/// Of `some`, drops the `most` that were out of sight the longest.
+priv fn Covers.retire(mut c: Covers, some: Vec<core.music.Art>, most: u64) {
     let old: Vec<(u64, core.music.Art)> = []
-    for art in c.all.keys() {
+    for art in some {
         let cover = c.all.lookup(art) ?? continue
         if cover.seen < c.looks && !(cover.load is .Waiting) { old.push((cover.seen, art.clone())) }
     }
     old.sort_by_key { o => o.0 }
-    old.truncate(LEAVE_AT_ONCE)
+    old.truncate(most)
     for (_, art) in old {
         if c.all.remove(art) is .Some(cover) && cover.image != 0 { c.retired.push(cover.image) }
     }
@@ -104,7 +111,7 @@ pub fn look(mut s: State, rows: (u64, u64)) {
     let wanted: Vec<core.music.Art> = []
     if s.player.track is .Some(t) {
         wanted.push(core.music.Art { url: t.art.clone() })
-        if s.page is .Now { wanted.push(core.music.Art { url: t.art.clone(), size: .Large }) }
+        if s.page is .Now { wanted.push(core.music.Art { url: t.poster(), size: .Huge }) }
     }
     if s.collection() is .Some(c) {
         wanted.push(core.music.Art { url: c.poster.clone(), size: .Large })

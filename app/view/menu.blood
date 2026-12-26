@@ -1,0 +1,142 @@
+/// The menu of a song, an album, an artist or a playlist. Blood hears no right-click, so each has a
+/// button for it.
+namespace app.view
+
+priv const MENU_W: f32 = 236.0
+priv const MENU_ROW: f32 = 32.0
+priv const MENU_PAD: f32 = 5.0
+
+/// What goes from line to line. With the tab key left to Blood, it would also stop at the empty
+/// space around the menu.
+priv const AHEAD: [(ui.KeyIn, ui.Mods); 2] = [(.Down, ui.Mods {}), (.Tab, ui.Mods {})]
+priv const BACK: [(ui.KeyIn, ui.Mods); 2] = [(.Up, ui.Mods {}), (.Tab, ui.Mods { shift: true })]
+
+/// The button that the open menu belongs to.
+priv fn menu_button(s: core.state.State, spot: core.state.Spot) -> ui.Id {
+    let root = ui.key("window").child("root")
+    let page = root.child("top").child("page")
+    let place = match spot {
+        .Row { at } => rows_id(s).index(at).child("row")
+        .Upcoming { at } => page.child("now").child("next").child("rows").index(at).child("row")
+        .Playing => root.child("bar").child("in").child("song")
+        .Stage => page.child("now").child("song").child("caption").child("under")
+        .Head => rows_id(s).child("hero").child("words").child("go")
+    }
+    place.child("tools").child("more")
+}
+
+/// Where that button is in the window, as far as `scene` has drawn it. `.None` once it has gone,
+/// or was scrolled out of the page.
+pub fn menu_place(s: core.state.State, scene: ui.Scene<core.state.Msg>)
+    -> Option<core.state.Place>
+{
+    let spot = s.menu?.spot
+    let r = scene.rect_of(menu_button(s, spot))?
+    let bottom = scene.vp().h - if spot is .Playing { 0.0 } else { app.look.BAR_H }
+    let middle = r.y + r.h / 2.0
+    if middle < 0.0 || middle > bottom { return .None }
+    .Some(core.state.Place { x: r.x, top: r.y, bottom: r.y + r.h })
+}
+
+/// Line `at` of the menu.
+priv fn line_id(at: u64) -> ui.Id {
+    ui.key("window").child("menu").child("place").child("panel").child("line$at")
+}
+
+/// Takes in what the listener did, and moves the focus where it leads.
+pub fn hear(
+    mut s: core.state.State,
+    move msg: core.state.Msg,
+    mut cmds: ui.Cmds<core.state.Msg>,
+) {
+    if msg is .Find { cmds.focus(search_id()) }
+    if msg is .Line { at } { cmds.focus(line_id(at)) }
+    core.state.update(mut s, msg)
+}
+
+priv fn deed_name(about: core.music.Thing, deed: core.state.Deed) -> str {
+    match deed {
+        .Enqueue => "Add to queue"
+        .Copy { .. } => "Copy link"
+        .Visit { link } => {
+            if core.music.target(link.uri) is .List(.Album) { return "Go to album" }
+            "Go to ${link.name}"
+        }
+        .Keep { on } => match about {
+            .Song(_) => if on { "Like" } else { "Remove from Liked Songs" }
+            .List(c) => match c.kind() {
+                .Artist => if on { "Follow" } else { "Unfollow" }
+                .Liked | .Playlist | .Album => {
+                    if on { "Save to your library" } else { "Remove from your library" }
+                }
+            }
+        }
+    }
+}
+
+/// Over everything else. A press anywhere beside it closes it.
+priv fn menu(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let .Some(open) = s.menu else { return }
+    let .Some(at) = s.sight.menu else { return }
+    let count = open.deeds.len()
+    let tall = count.to_f32() * MENU_ROW + 2.0 * MENU_PAD
+    let vp = v.vp()
+    // Below the button, or above it when there is no room.
+    let top = if at.bottom + tall + 8.0 <= vp.h { at.bottom } else { at.top - tall }
+    let left = std.num.min(at.x, vp.w - MENU_W - 12.0)
+    v.stack(
+        "menu",
+        ui.Box {
+            w: .Fill,
+            h: .Fill,
+            style: v.style(ui.Style { overlay: true, blocks_input: true }),
+        },
+    ) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseMenu)
+        // From a line, they go on from there. See `menu_line`.
+        for (key, mods) in AHEAD { v.key(key, mods, .Line { at: 0 }) }
+        for (key, mods) in BACK { v.key(key, mods, .Line { at: count - 1 }) }
+        v.rect("beside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseMenu)
+        v.decorative()
+        let pad = ui.Insets { left, top: std.num.max(top, 0.0), right: 0.0, bottom: 0.0 }
+        v.col("place", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true,
+                blocks_input: true,
+                bg: .Some(app.look.color(app.look.RAISED)),
+                border_w: 1.0,
+                border: .Some(app.look.color(app.look.INK).with_alpha(0.08)),
+                radius: 10.0,
+                pad: ui.Insets.all(MENU_PAD),
+                shadow_blur: 24.0,
+                shadow_dy: 8.0,
+                shadow_alpha: 0.4,
+            })
+            v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
+                for i in 0..count {
+                    menu_line(mut v, i, count, deed_name(open.about, open.deeds[i]))
+                }
+            }
+        }
+    }
+}
+
+/// Line `i` of `count`.
+priv fn menu_line(mut v: ui.View<core.state.Msg>, i: u64, count: u64, name: str) {
+    let face = font(13.0)
+    let paper = app.look.color(app.look.INK)
+    let st = v.style(ui.Style {
+        font: face,
+        color: .Some(paper),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(paper.with_alpha(0.1)),
+        pressed_bg: .Some(paper.with_alpha(0.16)),
+    })
+    let shown = fit(mut v, name, MENU_W - 2.0 * (MENU_PAD + 10.0) - 2.0, face)
+    v.button_box("line$i", shown, .Fill, .Fixed(MENU_ROW), st, .Pick { at: i })
+    for (key, mods) in AHEAD { v.on_key(key, mods, .Line { at: (i + 1) % count }) }
+    for (key, mods) in BACK { v.on_key(key, mods, .Line { at: (i + count - 1) % count }) }
+}

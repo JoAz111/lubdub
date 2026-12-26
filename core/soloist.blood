@@ -98,11 +98,11 @@ priv fn link_of(link: WireLink) -> core.music.Link {
     core.music.Link { uri, name }
 }
 
-/// The cover to show at a few hundred points, or the best there is.
-priv fn cover(visual: Option<WireVisual>) -> str {
+/// The cover in the first of these `sizes` that there is.
+priv fn cover(visual: Option<WireVisual>, sizes: [str]) -> str {
     let .Some(v) = visual else { return "" }
     let .Some(all) = v.cover else { return "" }
-    for wanted in ["large", "default", "xlarge", "small"] {
+    for wanted in sizes {
         for c in all {
             if c.size == .Some(wanted.clone()) && c.url is .Some(url) { return url.clone() }
         }
@@ -126,7 +126,8 @@ priv fn track(entity: Option<WireEntity>) -> Option<core.music.Track> {
         }
     }
     if d.playback is .Some(p) { t.duration_ms = p.duration_ms ?? 0 }
-    t.art = cover(d.visual_identity)
+    t.art = cover(d.visual_identity, ["large", "default", "xlarge", "small"])
+    t.large = cover(d.visual_identity, ["xlarge", "large", "default", "small"])
     .Some(t)
 }
 

@@ -262,6 +262,133 @@ test "the first page shows what it knows, and asks again only when that is old" 
     assert s.outbox.len() == 2
 }
 
+test "a heart shows at once, and goes back when Spotify says no" {
+    let s = playing()
+    update(mut s, .Heart { spot: .Playing })
+    // Neither signed in, nor known which songs are liked.
+    assert s.outbox.is_empty()
+    s.account = .SignedIn
+    let t = core.music.Track { uri: "spotify:track:a" }
+    s.player.track = .Some(t.clone())
+    receive(mut s, .Likes { uris: ["spotify:track:b"] })
+    update(mut s, .Heart { spot: .Playing })
+    assert s.keeps(t.uri) == .Some(true)
+    assert s.outbox == [Effect.Keep { thing: .Song(t.clone()), on: true }]
+    receive(mut s, .NotKept { thing: .Song(t.clone()), on: true })
+    assert s.keeps(t.uri) == .Some(false) && s.keeps("spotify:track:b") == .Some(true)
+}
+
+test "a saved album goes before the others of its kind" {
+    let s = State { account: .SignedIn, sound: .Ready, complete: [.Album] }
+    for uri in ["mine", "spotify:album:old", "spotify:artist:x"] { s.library.push(list(uri)) }
+    s.page = .List { list: list("spotify:album:new") }
+    update(mut s, .Heart { spot: .Head })
+    let uris = [c.uri.clone() for c in s.library]
+    assert uris == ["mine", "spotify:album:new", "spotify:album:old", "spotify:artist:x"]
+    update(mut s, .Heart { spot: .Head })
+    assert s.library.len() == 3 && s.outbox.len() == 2
+}
+
+test "a heart keeps what was pressed when an older library comes in, and forgets who left" {
+    let s = playing()
+    s.account = .SignedIn
+    s.player.track = .Some(core.music.Track { uri: "spotify:track:a" })
+    s.page = .List { list: list("spotify:album:new") }
+    receive(mut s, .Likes { uris: [] })
+    receive(mut s, .Library { items: [], complete: [.Album] })
+    update(mut s, .Heart { spot: .Playing })
+    update(mut s, .Heart { spot: .Head })
+    // Asked for before the presses, so they are not in it.
+    receive(mut s, .Likes { uris: ["spotify:track:b"] })
+    receive(mut s, .Library { items: [list("mine")], complete: [.Album] })
+    assert s.keeps("spotify:track:a") == .Some(true)
+    assert s.keeps("spotify:album:new") == .Some(true)
+    receive(mut s, .Kept { uri: "spotify:track:a", on: true })
+    // Once Spotify knows of it, what it sends counts again.
+    receive(mut s, .Likes { uris: [] })
+    assert s.keeps("spotify:track:a") == .Some(false)
+    let album = core.music.Thing.List(list("spotify:album:new"))
+    receive(mut s, .Account(.SignedOut))
+    receive(mut s, .NotKept { thing: album, on: false })
+    receive(mut s, .Library { items: [list("mine")], complete: [.Album] })
+    receive(mut s, .Likes { uris: ["spotify:track:b"] })
+    assert s.library.is_empty() && s.likes.is_none()
+}
+
+test "a refused like does not undo a later press on the same heart" {
+    let s = playing()
+    s.account = .SignedIn
+    let t = core.music.Track { uri: "spotify:track:a" }
+    s.player.track = .Some(t.clone())
+    receive(mut s, .Likes { uris: [t.uri.clone()] })
+    // Off, on and off again.
+    for _ in 0..3 { update(mut s, .Heart { spot: .Playing }) }
+    receive(mut s, .NotKept { thing: .Song(t.clone()), on: false })
+    receive(mut s, .Kept { uri: t.uri.clone(), on: true })
+    assert s.keeps(t.uri) == .Some(false)
+    receive(mut s, .NotKept { thing: .Song(t.clone()), on: false })
+    assert s.keeps(t.uri) == .Some(true)
+}
+
+test "without all artists or albums, a missing one has no heart instead of an empty one" {
+    let s = State { account: .SignedIn }
+    let items: Vec<core.music.Collection> = [list("mine"), list("spotify:artist:ada")]
+    receive(mut s, .Library { items, complete: [.Album] })
+    assert s.keeps("spotify:artist:ada") == .Some(true)
+    assert s.keeps("spotify:artist:bo").is_none()
+    assert s.keeps("spotify:album:x") == .Some(false)
+}
+
+test "the lines of an open menu stay in their place, and it closes when its button is gone" {
+    let s = playing()
+    s.account = .SignedIn
+    s.player.track = .Some(core.music.Track { uri: "spotify:track:a" })
+    update(mut s, .Menu { spot: .Playing })
+    // Now there could be a line for the heart, above the one that the pointer goes to.
+    receive(mut s, .Likes { uris: [] })
+    update(mut s, .Pick { at: 0 })
+    assert s.outbox == [Effect.Soloist(.Enqueue { uri: "spotify:track:a" })]
+    update(mut s, .Menu { spot: .Playing })
+    see(mut s, Sight { menu: .Some(Place { x: 1.0, top: 2.0, bottom: 3.0 }) })
+    assert s.menu.is_some()
+    see(mut s, Sight {})
+    assert s.menu.is_none()
+    // Nothing can be done with this one.
+    s.page = .List { list: list("made up") }
+    update(mut s, .Menu { spot: .Head })
+    assert s.menu.is_none()
+}
+
+test "of the largest covers, only a few are kept" {
+    let s = State { page: .Now }
+    for i in 0..20u32 {
+        s.player.track = .Some(core.music.Track { uri: "$i", large: "large $i" })
+        for art in asked(mut s) { s.covers.hang(art, i + 1, 0) }
+    }
+    assert s.covers.retired.len() == 16 && s.covers.of("large 19", .Huge).image == 20
+}
+
+test "a menu stays with its song, and leads to the album, the artists and a link" {
+    let s = playing()
+    let ada = core.music.Link { uri: "spotify:artist:ada", name: "Ada" }
+    let rec = core.music.Link { uri: "spotify:album:rec", name: "Rec" }
+    let t = core.music.Track { uri: "spotify:track:a", artists: [ada], album: rec }
+    s.player.track = .Some(t)
+    update(mut s, .Menu { spot: .Playing })
+    // The next song starts while the menu is open.
+    receive(mut s, .Soloist(.Track(.Some(song("b")))))
+    let deeds = if s.menu is .Some(m) { m.deeds.clone() } else { [] }
+    assert deeds.len() == 4 && deeds[0] is .Enqueue
+    update(mut s, .Pick { at: 3 })
+    let url = "https://open.spotify.com/track/a"
+    assert s.menu.is_none() && s.outbox == [Effect.Copy { text: url }]
+    s.player.track = .Some(core.music.Track {
+        uri: "x", artists: [core.music.Link { uri: "spotify:artist:ada", name: "Ada" }] })
+    update(mut s, .Menu { spot: .Playing })
+    update(mut s, .Pick { at: 1 })
+    assert s.open() == "spotify:artist:ada" && s.menu.is_none()
+}
+
 test "a late answer to an older search is dropped" {
     let s = State { account: .SignedIn }
     update(mut s, .SearchText { text: "a" })
@@ -294,7 +421,7 @@ test "signing in asks for the client ID once, and signing out leaves nothing beh
     s.outbox = []
     receive(mut s, .Account(.SignedIn))
     assert s.outbox.any({ e => e is .LoadHome { .. } })
-    receive(mut s, .Library { items: [list("mine")] })
+    receive(mut s, .Library { items: [list("mine")], complete: [] })
     update(mut s, .Open { uri: "mine" })
     let visit = s.visit
     receive(mut s, .Tracks { visit, offset: 0, tracks: [song("x")], more: false })

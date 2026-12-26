@@ -3,10 +3,12 @@
 Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
-sign-in, playlists, saved albums, liked songs, starting a song in a list, search, the
-first page, artist and album pages, and the sound quality.
+sign-in, playlists, saved albums, liked songs, followed artists, starting a song in a list, search,
+the first page, artist and album pages, the page of the song that plays, hearts, the menu of a song
+or a list, and the sound quality.
 **Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
-**Not yet tried with one:** the first page, saved albums, and artist and album pages.
+**Not yet tried with one:** the first page, saved albums, artist and album pages, followed artists,
+and hearts.
 **Not built:** the media keys on Linux and Windows, and an installer.
 
 ## Goals
@@ -83,7 +85,8 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 covers and wake-ups, and `platform`. Tests sit beside what they test. The folders only sort the
 files. A module keeps its short name, as Blood's style guide has it.
 In `core`, only the state is large enough for a folder: `state` for what there is, `update` for
-presses, `pages` for going from page to page and the search, `news` for answers, and `covers`.
+presses, `pages` for going from page to page and the search, `keep` for hearts and menus, `news` for
+answers, and `covers`.
 
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
@@ -177,6 +180,44 @@ top songs of an artist for apps like this one.
 A sign-in asks for everything that is planned, also for likes, follows and playlists, so that nobody
 has to sign in again for those. Whoever signed in before that is asked once more, on Home.
 
+## Hearts
+
+A heart likes a song, saves an album or follows an artist. All three are one request to Spotify,
+`/me/library`, with one address at a time.
+
+- **Knowing what is kept:** nobody asks Spotify song by song. The addresses of all liked songs come
+  with the library at the start, from the saved file first. When nothing changed, that costs one
+  request. Albums and artists count as kept when they are in the library.
+- **Not knowing:** then there is no heart, and not an empty one. That is so until the first answer,
+  when we may not ask for the followed artists, and past 500 albums, 500 artists or 20 000 songs.
+- **A press** shows at once and waits in `State.pledges` until Spotify agrees or refuses. A library
+  that comes in meanwhile is older than the press, so the press is put on top of it. A refusal takes
+  the heart back, unless it was pressed again since.
+- **The saved lists** change only under the lock of `app.library.Changes`, which remembers what was
+  kept or dropped. A list that was asked for before such a change gets it on top. Liked songs whose
+  pages may have moved on the way are not saved, so the next start asks for all of them again.
+- **Followed artists** come last. When they fail, the playlists, albums and songs still come, and
+  the artists of the last time stay.
+
+Spotify can hold the same recording under two addresses. The heart knows only the one that was liked.
+
+## The menu of a song or a list
+
+The button with three dots opens it, and so does a press on a song that comes next: Soloist can only
+go on by one song, not jump to it. It can keep, add to the queue, open the album or an artist, and
+copy the link.
+
+Its lines and what it is about are fixed when it opens. The next song may start meanwhile, and no
+line moves away under the pointer. The window looks up where the button is before every frame, and
+the menu closes when the button is gone or was scrolled out of the page. The arrow keys and Tab go
+from line to line, Enter picks one, and Escape closes it. In a list, the button and an empty heart
+show only under the pointer, and the keyboard cannot reach them there.
+
+## The page of the song that plays
+
+The cover is as large as the window allows, up to 640 points. Spotify has none with more than 640
+pixels, so a screen with two pixels per point stretches it above 320 points. Beside it are the ten songs that Soloist says come next, and the list they are from.
+
 ## Sound quality
 
 Soloist says which quality it plays, and the bar shows it. It has no command to choose one, so there
@@ -219,7 +260,8 @@ port. A random port reduces this but doesn't remove it.
 - One JSON file for each list, in the private data folder. All of it can be downloaded again, so a
   file that can't be read counts as missing. Signing out deletes them.
 - Show the saved list at once, then ask Spotify. A playlist with the same `snapshot_id` is not asked
-  for at all. Liked songs have none, so their length and first page are compared.
+  for at all. Liked songs have none, so their length and the addresses on their first page are
+  compared.
 - On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. Spotify
   limits the total number of requests, so not asking twice matters.
 - An album never changes, so the songs of a saved one are fetched once.
@@ -229,8 +271,10 @@ port. A random port reduces this but doesn't remove it.
 ## Artwork
 
 1. Only covers in sight are fetched, at most 32 at once, so a fast scroll leaves no long line.
-2. Decode and resize off the UI thread: 108 pixels for a row, 300 for a card, 400 for the head of a page.
-3. Keep at most 800 on the graphics processor, and release those out of view the longest.
+2. Decode and resize off the UI thread: 108 pixels for a row, 300 for a card, 400 for the head of a
+   page, and 640 for the page of the song that plays.
+3. Keep at most 800 on the graphics processor, and release those out of view the longest. Of the
+   largest, which take 1.6 MB each, keep only 4.
 4. Pick a background colour and darken it until white text has a contrast of at least 4.5.
 
 Spotify's design rules forbid cropping, blurring, animating or covering artwork. The glow
@@ -261,6 +305,8 @@ Blood lets tests swap out services, which suits this app:
 - Views run without a window using `ui.Scene` and `ui.FakeShell`.
 - `ui.lint_layout` and `ui.lint_contrast` look at every page in three sizes for parts that overlap or
   are cut off, targets too small to hit, and text too faint to read.
+- `--shot FILE` saves a picture without a window. `--open`, `--find`, `--now` and `--menu` say of
+  what, and `--width` and `--height` how large.
 - Recorded data must have account details removed before it is committed.
 
 ## Decisions
@@ -282,8 +328,8 @@ Blood `ui` draws the window we want, and [Systol](https://github.com/AzaWoodyy/s
 that it can carry a full Spotify player. Rune would mean Rust, or two pre-release projects
 joined by hand-written C.
 
-What it costs: `ui` has no right-click menus, so song actions need a visible button. Media keys
-are ours too, see `app.panel`.
+What it costs: `ui` has no right-click menus, so song actions have a visible button, see
+[the menu](#the-menu-of-a-song-or-a-list). Media keys are ours too, see `app.panel`.
 
 ### Decision 3: `curl`
 
@@ -314,7 +360,8 @@ Looked at on 26 December 2026, in v0.0.23.
 | `View.vp` | Used instead of `View.width`, which builds the whole window again on every resize |
 | `fuzzy` | Next: search your own library while you type, without asking Spotify |
 | `objc` | Used for the media keys and the panel on the Mac, without any C |
-| `ui.kit` tooltips and menus | Next: names for the buttons, and actions for a song |
+| `ui.kit` tooltips | Next: names for the buttons |
+| `ui.kit.menu_with` | No: it opens along an edge of what holds it, and ours stands beside a button that scrolls |
 | `ui.web` | Later: the demo in a browser |
 | `post_event` | Wakes the window from a thread, shared the way that Blood's own terminal does it |
 | `cache` | No: a cover that is still loading must not be thrown out, and `Lru` cannot be told so |

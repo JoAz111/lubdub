@@ -34,6 +34,32 @@ priv fn line(
     v.text(key, shown, st)
 }
 
+/// What to write for each of `all` on one line of `width` points. Those that do not fit are left
+/// out.
+priv fn shown_names(
+    mut v: ui.View<core.state.Msg>,
+    all: Vec<core.music.Link>,
+    width: f32,
+    f: ui.Font,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    let left = width
+    for i in 0..all.len() {
+        // Not even a letter and the ellipsis would fit.
+        if left < f.size_pt * 2.0 { break }
+        let is_last = i + 1 == all.len()
+        let name = all[i].name.clone()
+        let shown = fit(mut v, if is_last { name.clone() } else { "$name," }, left, f)
+        left -= v.measure_text(shown, f) + LINK_GAP
+        // Nothing comes after the comma, so say that there are more.
+        if !is_last && left < f.size_pt * 2.0 && shown.ends_with(",") {
+            shown = fit(mut v, "$name…", left + v.measure_text(shown, f) + LINK_GAP, f)
+        }
+        out.push(shown)
+    }
+    out
+}
+
 /// Names side by side on one line of `width` points. Those with an address open it.
 priv fn links(
     mut v: ui.View<core.state.Msg>,
@@ -55,15 +81,10 @@ priv fn links(
         pressed_bg: .Some(ui.Color.clear()),
     })
     v.row(key, ui.Box { w: .Fixed(width), h: .Hug, gap: LINK_GAP }) { mut v =>
-        let left = width
-        for i in 0..all.len() {
-            // Not even a letter and the ellipsis would fit.
-            if left < f.size_pt * 2.0 { break }
-            let name = if i + 1 < all.len() { "${all[i].name}," } else { all[i].name.clone() }
-            let shown = fit(mut v, name, left, f)
-            left -= v.measure_text(shown, f) + LINK_GAP
-            if all[i].uri.is_empty() { v.text("$i", shown, st) } else {
-                v.button_styled("$i", shown, st, .Open { uri: all[i].uri.clone() })
+        let names = shown_names(mut v, all, width, f)
+        for i in 0..names.len() {
+            if all[i].uri.is_empty() { v.text("$i", names[i], st) } else {
+                v.button_styled("$i", names[i], st, .Open { uri: all[i].uri.clone() })
             }
         }
     }
@@ -136,8 +157,51 @@ priv fn play_button(
 /// The smallest size that is still sharp at `side` points, two pixels each.
 priv fn size_for(side: f32) -> core.music.Size {
     if side <= 54.0 { return .Small }
-    if side <= 150.0 { .Medium } else { .Large }
+    if side <= 150.0 { return .Medium }
+    if side <= 200.0 { .Large } else { .Huge }
 }
+
+/// The heart and the button for the menu. Under a pointer only, unless the heart is full or `shy`
+/// is false.
+priv fn tools(
+    mut v: ui.View<core.state.Msg>,
+    s: core.state.State,
+    spot: core.state.Spot,
+    uri: str,
+    name: str,
+    shy: bool,
+) {
+    let hidden = ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }
+    let on = s.keeps(uri)
+    let is_open = s.menu is .Some(m) && m.spot == spot
+    let heart = v.style(if shy && on != .Some(true) { hidden } else { ui.Style {} })
+    let more = v.style(if shy && !is_open { hidden } else { ui.Style {} })
+    let side = ui.Sizing.Fixed { pt: TOOL }
+    // In a list, the place of a missing heart stays empty, so that all rows line up.
+    let place = if on.is_some() || shy { side } else { ui.Sizing.Fixed { pt: 0.0 } }
+    v.row("tools", ui.Box { w: .Fixed(TOOLS), h: side, align: .Center }) { mut v =>
+        v.stack("heart", ui.Box { w: place, h: side, style: heart }) { mut v =>
+            let .Some(full) = on else { return }
+            symbol(
+                mut v,
+                "b",
+                if full { "heart.fill" } else { "heart" },
+                if full { "Remove $name from your library" } else { "Keep $name in your library" },
+                TOOL,
+                14.0,
+                if full { app.look.GREEN } else { app.look.INK },
+                .Heart { spot },
+            )
+        }
+        v.stack("more", ui.Box { w: side, h: side, style: more }) { mut v =>
+            let label = "More for $name"
+            symbol(mut v, "b", "ellipsis", label, TOOL, 14.0, app.look.INK, .Menu { spot })
+        }
+    }
+}
+
+priv const TOOL: f32 = 32.0
+priv const TOOLS: f32 = TOOL * 2.0
 
 /// A cover, whole and square. Nothing is ever drawn over it: Spotify's rules forbid that.
 priv fn cover(

@@ -28,8 +28,13 @@ priv fn ranges(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) 
     }
 }
 
+/// Whether this page needs a permission, and not only a heart that was pressed on it.
+priv fn is_forbidden(s: core.state.State) -> bool {
+    s.trouble is .Some(.Permission) && !(s.load is .Ready)
+}
+
 priv fn home_hint(s: core.state.State) -> Option<str> {
-    if s.trouble is .Some(.Permission) {
+    if is_forbidden(s) {
         return .Some("Spotify asks you to allow this page to see what you played.")
     }
     match s.load {
@@ -56,7 +61,7 @@ priv fn home_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg
             some_songs(s, "Songs", 0, s.tracks.len(), width, mut v)
         }
         if home_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
-        if s.trouble is .Some(.Permission) {
+        if is_forbidden(s) {
             v.spacer("gap", .Fill, .Fixed(14.0))
             word_button(mut v, "allow", "Allow", true, .Account(.SignIn))
         }

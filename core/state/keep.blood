@@ -1,0 +1,170 @@
+/// Keeping songs, albums and artists, and the menu that belongs to each of them.
+namespace core.state
+
+/// Where the window shows something that has a heart and a menu.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Spot {
+    /// A song of the open page.
+    Row { at: u64 }
+    /// A song that comes next.
+    Upcoming { at: u64 }
+    /// The song in the bar.
+    Playing
+    /// The same song, on its own page.
+    Stage
+    /// The list that is open.
+    Head
+}
+
+/// The open menu. It keeps what it is about and its lines, since the next song may start and the
+/// library may arrive meanwhile. No line may move away under the pointer.
+@derive(Eq, Show)
+pub struct Menu { pub spot: Spot, pub about: core.music.Thing, pub deeds: Vec<Deed> }
+
+/// What the listener changed, and Spotify has not answered yet.
+@derive(Eq, Show) pub struct Pledge { pub thing: core.music.Thing, pub on: bool }
+
+/// How many of them may wait. Nobody presses faster than this, unless Spotify does not answer.
+pub const PLEDGES_MAX: u64 = 32
+
+/// One line of a menu.
+@derive(Eq, Show)
+pub enum Deed {
+    /// Keeps it, or no longer.
+    Keep { on: bool }
+    Enqueue
+    Visit { link: core.music.Link }
+    Copy { url: str }
+}
+
+pub fn State.thing(s: State, spot: Spot) -> Option<core.music.Thing> {
+    match spot {
+        .Row { at } => .Some(.Song(s.tracks.get_cloned(at)?))
+        .Upcoming { at } => .Some(.Song(s.upcoming.get_cloned(at)?))
+        .Playing | .Stage => .Some(.Song(s.player.track.clone()?))
+        .Head => .Some(.List(s.collection()?))
+    }
+}
+
+/// Whether the listener keeps it: a liked song, a saved album, a followed artist. `.None` when we
+/// do not know, or when it cannot be kept.
+pub fn State.keeps(s: State, uri: str) -> Option<bool> {
+    if !(s.account is .SignedIn) { return .None }
+    match core.music.target(uri) {
+        .Song => if s.likes is .Some(all) { .Some(all.contains(uri)) } else { .None }
+        .List(kind) => match kind {
+            .Album | .Artist => {
+                if s.library.any({ c => c.uri == uri }) { return .Some(true) }
+                if s.complete.contains(kind) { .Some(false) } else { .None }
+            }
+            .Liked | .Playlist => .None
+        }
+        .Episode | .Other => .None
+    }
+}
+
+/// The most artists of one song that its menu lists.
+priv const ARTISTS_MAX: u64 = 4
+
+/// What can be done with `about`. Empty when there is nothing, and then it needs no menu.
+pub fn State.deeds(s: State, about: core.music.Thing) -> Vec<Deed> {
+    let uri = about.uri()
+    let out: Vec<Deed> = []
+    if s.keeps(uri) is .Some(on) { out.push(.Keep { on: !on }) }
+    let links: Vec<core.music.Link> = []
+    let by = match about {
+        .Song(t) => {
+            out.push(.Enqueue)
+            links.push(t.album.clone())
+            t.artists.clone()
+        }
+        .List(c) => c.by.clone()
+    }
+    by.truncate(ARTISTS_MAX)
+    links.append_move(by)
+    // Not to the page that is open, and a name without an address leads nowhere.
+    links.retain { l => !l.uri.is_empty() && l.uri != s.open() }
+    for link in links { out.push(.Visit { link: link.clone() }) }
+    if core.music.web_page(uri) is .Some(url) { out.push(.Copy { url }) }
+    out
+}
+
+/// Changes only what we show. Spotify is told, or was, by someone else.
+priv fn mark(mut s: State, thing: core.music.Thing, on: bool) {
+    match thing {
+        .Song(t) => if std.mem.take(mut s.likes) is .Some(all) {
+            let _ = if on { all.insert(t.uri.clone()) } else { all.remove(t.uri) }
+            s.likes = .Some(all)
+        }
+        .List(c) => core.music.keep_list(mut s.library, c, on)
+    }
+}
+
+/// Shows it at once. If Spotify says no, [[News.NotKept]] takes it back.
+priv fn keep(mut s: State, thing: core.music.Thing, on: bool) {
+    if s.keeps(thing.uri()) != .Some(!on) || s.pledges.len() >= PLEDGES_MAX { return }
+    mark(mut s, thing, on)
+    s.trouble = .None
+    s.pledges.push(Pledge { thing: thing.clone(), on })
+    send(mut s, .Keep { thing: thing.clone(), on })
+}
+
+/// Whatever Spotify sent was true before it heard of these.
+priv fn mark_pledges(mut s: State) {
+    for p in s.pledges.clone() { mark(mut s, p.thing, p.on) }
+}
+
+/// Ends the oldest pledge like this one. False when there is none, as after signing out.
+priv fn settle_pledge(mut s: State, uri: str, on: bool) -> bool {
+    let found = s.pledges.find_index({ p => p.on == on && p.thing.uri() == uri })
+    let .Some(at) = found else { return false }
+    s.pledges.try_remove(at).is_some()
+}
+
+/// Spotify said no. A later press on the same heart is still on its way, and counts more.
+priv fn take_back(mut s: State, thing: core.music.Thing, on: bool) {
+    let uri = thing.uri()
+    if !settle_pledge(mut s, uri, on) { return }
+    if !s.pledges.any({ p => p.thing.uri() == uri }) { mark(mut s, thing, !on) }
+}
+
+priv fn turn_heart(mut s: State, spot: Spot) {
+    let .Some(thing) = s.thing(spot) else { return }
+    if s.keeps(thing.uri()) is .Some(on) { keep(mut s, thing, !on) }
+}
+
+priv fn open_menu(mut s: State, spot: Spot) {
+    s.menu = .None
+    // Where the last one was says nothing about this one.
+    s.sight.menu = .None
+    let .Some(about) = s.thing(spot) else { return }
+    let deeds = s.deeds(about)
+    if !deeds.is_empty() { s.menu = .Some(Menu { spot, about, deeds }) }
+}
+
+/// Takes in what the window can see. A menu whose button is gone has no place, so it closes.
+pub fn see(mut s: State, sight: Sight) {
+    s.sight = sight
+    if sight.menu.is_none() { s.menu = .None }
+}
+
+/// Does what line `at` of the menu says, and closes it.
+priv fn pick(mut s: State, at: u64) {
+    let .Some(menu) = std.mem.take(mut s.menu) else { return }
+    let .Some(what) = menu.deeds.get_cloned(at) else { return }
+    match what {
+        .Keep { on } => keep(mut s, menu.about, on)
+        .Enqueue => press(mut s, .Enqueue { uri: menu.about.uri() })
+        .Copy { url } => send(mut s, .Copy { text: url })
+        .Visit { link } => {
+            let there = match menu.about {
+                .Song(t) => behind(t, link.uri)
+                .List(c) => named(c.by, link.uri)
+            }
+            // What the window shows of it knows more than the link.
+            let known = find(s, link.uri)
+            let list = if known.is_some() { known } else { there }
+            if list is .Some(c) { open(mut s, c) }
+        }
+    }
+}

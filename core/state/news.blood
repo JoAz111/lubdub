@@ -42,10 +42,29 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
     }
 }
 
+/// Whether a library may come in. After signing out, a late one is of someone who left.
+priv fn has_owner(s: State) -> bool {
+    match s.account { .Unknown | .Browser | .SignedIn => true, .NeedsId | .SignedOut => false }
+}
+
 pub fn receive(mut s: State, move news: News) {
     match move news {
         .Soloist(event) => hear(mut s, event)
-        .Library { items } => s.library = items
+        .Library { items, complete } => if has_owner(s) {
+            s.library = items
+            s.complete = complete
+            mark_pledges(mut s)
+        }
+        .Likes { uris } => if has_owner(s) {
+            let all = std.Set.with_capacity<str>(uris.len())
+            for uri in uris { all.insert(uri.clone()) }
+            s.likes = .Some(all)
+            mark_pledges(mut s)
+        }
+        .Kept { uri, on } => {
+            let _ = settle_pledge(mut s, uri, on)
+        }
+        .NotKept { thing, on } => take_back(mut s, thing, on)
         .Tracks { visit, offset, tracks, more } => {
             if visit == s.visit { add_tracks(mut s, offset, tracks, more) }
         }

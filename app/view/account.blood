@@ -19,6 +19,9 @@ priv fn account(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 word_button(mut v, "in", "Sign in", true, .Account(.SignIn))
             }
             .SignedIn => {
+                if s.trouble is .Some(.Permission) {
+                    word_button(mut v, "allow", "Allow", true, .Account(.SignIn))
+                }
                 let st = v.style(ui.Style {
                     font: font(11.0),
                     color: .Some(app.look.color(app.look.FAINT)),

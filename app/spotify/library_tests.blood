@@ -11,6 +11,8 @@ priv struct Pretended {
     renewals: u64 = 0
     /// What the listener allowed, when Spotify says so.
     scope: str = ""
+    /// Where requests that start with this lead to an error.
+    broken: Option<str> = .None
     /// The next answers have this status, so many times.
     bad: u64 = 0
     bad_left: u64 = 0
@@ -68,11 +70,14 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
         return app.Answer { status: p.bad, wait_s: 1 }
     }
     if r.token != "t${p.valid}" { return app.Answer { status: 401 } }
+    if p.broken is .Some(start) && path.starts_with(start) { return app.Answer { status: 500 } }
     let parts = path.split("offset=")
     let from = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
     let body = if path.starts_with("/me/tracks") { rows("track", from, 50, p.songs) }
         else if path.starts_with("/albums/") {
             if path.contains("/tracks") { songs(from, p.songs) } else { whole(p.songs) }
+        } else if path.starts_with("/me/following") {
+            r#"{"artists":{"items":[{"uri":"spotify:artist:a","name":"Ada"}]}}"#
         } else if path.contains("recently-played") { PLAYED.clone() }
         else if path.starts_with("/me/top/tracks") { songs(0, 3) }
         else if path.starts_with("/me/top/artists") {
@@ -197,7 +202,7 @@ test "a saved sign-in brings the lists, and a long one comes in parts" {
         let tracks = Job.Tracks { visit: 1, list: list("v1"), keep: true }
         let news = g.does([.FindAccount, .Library, tracks])
         assert news[0] == core.state.News.Account(.SignedIn)
-        assert news[1] is .Library { items } && items.len() == 3
+        assert news[1] is .Library { items } && items.len() == 4
         assert parts(news) == [(0, 100, true), (100, 400, true), (500, 400, true), (900, 50, false)]
         // One renewal for all of it, and the new refresh token is the one that is kept.
         g.set { mut p => assert p.renewals == 1 && p.kept == "r2" }
@@ -240,7 +245,8 @@ test "a refused token is renewed, a short break is sat out, and other errors are
             p.bad = 429
             p.bad_left = 2
         }
-        assert g.does([.Library]).len() == 1
+        // The lists, and the hearts.
+        assert g.does([.Library]).len() == 2
         g.set { mut p =>
             p.bad = 500
             p.bad_left = 1
@@ -330,6 +336,128 @@ test "a search finds songs, and an artist only their own" {
         assert news[3] is .Found { found, .. } && found.albums.len() == 4
         assert news[4] is .Found { found, .. } && found.albums.len() == 8
     }
+}
+
+test "a like reaches Spotify and the saved list, and a refused one is taken back" {
+    provide { Alone } {
+        let g = stage(70)
+        defer g.end()
+        let news = g.does([.FindAccount, .Library])
+        // The hearts come with the library, although nobody opened the liked songs.
+        assert news[news.len() - 1] is .Likes { uris } && uris.len() == 70
+        let t = core.music.Track { uri: "spotify:track:new" }
+        let like = Job.Keep { thing: .Song(t.clone()), on: true }
+        assert g.does([like.clone()]) == [core.state.News.Kept { uri: t.uri.clone(), on: true }]
+        let asked = g.asked()
+        assert asked[asked.len() - 1] == "/me/library?uris=spotify%3Atrack%3Anew"
+        let kept = g.shelf.tracks(core.music.LIKED) ?? app.shelf.Songs {
+            version: "", total: 0, tracks: [] }
+        assert kept.total == 71 && kept.tracks[0] == t
+        g.set { mut p =>
+            p.bad = 500
+            p.bad_left = 1
+        }
+        let refused = g.does([like])
+        assert refused[0] == core.state.News.NotKept { thing: .Song(t), on: true }
+        assert refused[1] is .Trouble(_)
+    }
+}
+
+test "without the followed artists, the playlists and the hearts still come" {
+    provide { Alone } {
+        let g = stage(3)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Library])
+        g.set { mut p =>
+            p.version = "v2"
+            p.broken = .Some("/me/following")
+        }
+        let news = g.does([.Library])
+        assert news.any({ n => n is .Likes { .. } })
+        assert news[news.len() - 1] is .Trouble(.Refused { status: 500 })
+        // The new playlist, and the artist from the last time.
+        let now = g.shelf.library()
+        assert now[1].version == "v2" && now[3].uri == "spotify:artist:a"
+    }
+}
+
+test "the hearts say nothing about artists that Spotify may not tell, or too many albums" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        g.set { mut p => p.scope = "user-library-read" }
+        let news = g.does([.FindAccount, .Library])
+        assert news[1] is .Library { complete, .. } && complete == [core.music.Kind.Album]
+        let many = [core.music.Collection { uri: "spotify:album:$i" } for i in 0..LISTS_MAX]
+        assert complete(many, true) == [core.music.Kind.Artist]
+        // A list that we cut off does not say which songs are missing.
+        let start = [core.music.Track { uri: "spotify:track:${20_001 - i}" } for i in 0..50u64]
+        g.shelf.keep_tracks(core.music.LIKED, app.shelf.Songs {
+            version: "", total: 20_001, tracks: start })
+        g.set { mut p => p.songs = 20_001 }
+        assert !g.does([.Library]).any({ n => n is .Likes { .. } })
+    }
+}
+
+test "a saved album is in the saved library, and a dropped one is not" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Library])
+        let new = core.music.Collection { uri: "spotify:album:new" }
+        let _ = g.does([.Keep { thing: .List(new.clone()), on: true }])
+        assert g.shelf.library()[2] == new
+        let _ = g.does([.Keep { thing: .List(new), on: false }])
+        assert [c.uri.clone() for c in g.shelf.library()] == [
+            core.music.LIKED, "spotify:playlist:x", "spotify:album:b", "spotify:artist:a"]
+    }
+}
+
+test "a like while the songs and the library load is not lost" {
+    provide { Alone } {
+        let g = stage(60)
+        defer g.end()
+        let _ = g.does([.FindAccount])
+        let t = core.music.Track { uri: "spotify:track:new" }
+        let ada = core.music.Collection { uri: "spotify:artist:a" }
+        let old: Vec<core.music.Track> = [core.music.Track { uri: "spotify:track:60" }]
+        let first = core.catalog.Page { items: old, sent: 1, total: 1 }
+        // Spotify had already answered when the listener pressed.
+        let _ = g.does([.Keep { thing: .Song(t), on: true }, .Keep { thing: .List(ada), on: true }])
+        provide { app.Web.Fake(g.all), app.Mail.Fake(g.all), app.Vault.Fake(g.all) } {
+            bring(g.desk, g.shelf, Reading { keep: true }, liked(), first) catch {
+                why => post(.Trouble(why))
+            }
+            take_library(g.desk, g.shelf, Last {}, [liked()], true)
+        }
+        let news = g.does([])
+        assert news[0] is .Likes { uris } && uris == ["spotify:track:new", "spotify:track:60"]
+        assert news[1] is .Library { items, .. } && items[1].uri == "spotify:artist:a"
+        // Its pages may have moved meanwhile, so the next start asks for them again.
+        assert g.shelf.tracks(core.music.LIKED).is_none()
+    }
+}
+
+test "a like from the player does not fetch all liked songs again" {
+    provide { Alone } {
+        let g = stage(120)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Library])
+        // Soloist knows more about a song than the list does.
+        let t = core.music.Track { uri: "spotify:track:121", large: "cover" }
+        let _ = g.does([.Keep { thing: .Song(t), on: true }])
+        g.set { mut p => p.songs = 121 }
+        let _ = g.asked()
+        let _ = g.does([.Library])
+        assert [a.clone() for a in g.asked() if a.starts_with("/me/tracks")].len() == 1
+    }
+}
+
+test "a press that finds no room is not lost in silence" {
+    let d = Desk.open()
+    defer d.release()
+    for _ in 0..JOBS_MAX { assert d.try_tell(.PlayThese { uris: [] }) }
+    assert !d.try_tell(.PlayThese { uris: [] })
 }
 
 test "the first page shows what was played, or says that it may not" {

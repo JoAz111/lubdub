@@ -65,6 +65,7 @@ priv fn wipe(mut s: State) {
     s.sight.y = 0.0
     s.load = .Waiting
     s.search_by_ms = .None
+    s.menu = .None
 }
 
 /// Leaves the open page for another one, with a way back.
