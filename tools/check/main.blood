@@ -92,6 +92,14 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     for job in ["check", "lint"] {
         if !blood_passes([job.clone(), "app", "core", "tools/check"])? { return false }
     }
+    // Everything but the last step, which needs a computer with that system.
+    for system in ["linux-x64", "windows-x64"] {
+        let out = "out/$system"
+        let build: Vec<str> = [
+            "build", "app.main", "--dev", "--target", system.clone(), "--emit", "ir", "-o", out,
+        ]
+        if !blood_passes(build)? { return false }
+    }
     blood_passes(["test"])?
 }
 

@@ -80,8 +80,9 @@ pub layer Panel.System(road: Option<Road>): Panel needs { app.panel.mac.Apple, P
     }
     fn keys() -> Vec<core.player.Key> {
         let out: Vec<core.player.Key> = []
-        let .Some(r) = road else { return out }
-        for _ in 0..KEYS_MAX { out.push(r.next() ?? break) }
+        if std.os.target() is .MacOs && road is .Some(r) {
+            for _ in 0..KEYS_MAX { out.push(r.next() ?? break) }
+        }
         out
     }
     fn show(shown: Option<core.player.Shown>) {

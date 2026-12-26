@@ -18,7 +18,8 @@ the sound quality.
 
 **Not in version one:** lyrics, podcasts, equaliser and Spotify's Home recommendations.
 
-Only the Mac has been tried so far. Blood calls its Windows support experimental, and eight of our
+Only the Mac has been tried so far. Every check compiles our code for Linux and Windows too, but
+nobody has linked or opened it there. Blood calls its Windows support experimental, and eight of our
 ten icons have no Linux or Windows version yet.
 
 ## Overview
