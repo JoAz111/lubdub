@@ -76,6 +76,11 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.library` | Playlists, liked songs, paging, starting a song | Decide what is playing | Built |
 | `app.shelf` | The lists as files, for the next start | Hold secrets | Built |
 
+`app` is one package in five folders: `view` for what is drawn, `soloist` for the player process,
+`spotify` for the account and the library, `outside` for the live and the pretended outside with
+covers and wake-ups, and `platform`. Tests sit beside what they test. The folders only sort the
+files. A module keeps its short name, as Blood's style guide has it.
+
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
 ## Who owns the truth
