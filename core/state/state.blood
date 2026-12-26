@@ -1,0 +1,208 @@
+/// Everything the window knows and how it changes. No I/O: what should happen outside goes into
+/// `outbox` as an [[Effect]], and the answer comes back as [[News]].
+namespace core.state
+
+/// How long Soloist has to confirm a press before we ask it what is true.
+pub const CONFIRM_MS: u64 = 1_500
+/// The most that may wait to be carried out. The window empties the outbox many times a second, so
+/// more than this is a mistake in our code.
+pub const OUTBOX_MAX: u64 = 4_096
+/// How many songs one request may start.
+priv const THESE_MAX: u64 = 100
+priv const LIBRARY_COVERS_MAX: u64 = 300
+/// Only the first songs of the queue are ever on screen.
+priv const UPCOMING_COVERS_MAX: u64 = 10
+
+/// What the listener did.
+@derive(Eq, Show, std.Draw)
+pub enum Msg {
+    /// Time passed, and nothing else.
+    Tick
+    Open { uri: str }
+    PlayRow { at: u64 }
+    Enqueue { at: u64 }
+    Toggle
+    Next
+    Previous
+    /// The seek bar is held here.
+    Scrub { ms: u64 }
+    /// The seek bar was let go.
+    Drop
+    CancelScrub
+    Volume { percent: core.player.Percent }
+    Shuffle
+    Repeat
+    /// The field for the Soloist key now holds this.
+    KeyText { text: str }
+    SaveKey
+    /// Asks for the key again, to replace the saved one.
+    ChangeKey
+    OpenKeyPage
+    /// Tries once more to start the sound.
+    Retry
+    /// What plays and what comes next, instead of a list.
+    ShowNow
+    Account(AccountMsg)
+}
+
+/// What the listener did about their account.
+@derive(Eq, Show, std.Draw)
+pub enum AccountMsg {
+    /// Starts the sign-in with Spotify, or asks for the client ID when it is missing.
+    SignIn
+    /// The field for the client ID now holds this.
+    IdText { text: str }
+    SaveId
+    ChangeId
+    OpenAppsPage
+    StopSignIn
+    SignOut
+}
+
+/// What the outside is asked to do.
+@derive(Eq, Show)
+pub enum Effect {
+    Soloist(core.soloist.Command)
+    /// One song inside a playlist or album. Soloist cannot start there, so the Web API does it.
+    PlayIn { context: str, track: str }
+    /// These songs, one after the other. The liked songs are no list that Spotify can start.
+    PlayThese { uris: Vec<str> }
+    /// Looks up who was signed in last.
+    FindAccount
+    /// `.None` for the client ID that is already known.
+    SignIn { id: Option<core.account.ClientId> }
+    StopSignIn
+    SignOut
+    LoadLibrary
+    LoadTracks { visit: u64, list: core.music.Collection }
+    LoadCover { art: core.music.Art }
+    /// Starts Soloist, and downloads it first when it is missing.
+    StartSound
+    SaveKey { key: core.sound.Key }
+    /// Shows a web page in the browser.
+    OpenPage { url: str }
+}
+
+/// What the outside answers.
+@derive(Eq, Show, std.Draw)
+pub enum News {
+    Soloist(core.soloist.Event)
+    Library { items: Vec<core.music.Collection> }
+    /// Songs of a list, from `offset` on. 0 replaces what was there.
+    Tracks { visit: u64, offset: u64, tracks: Vec<core.music.Track>, more: bool }
+    LoadFailed { visit: u64 }
+    /// There is no such cover, or it did not come.
+    NoCover { art: core.music.Art }
+    Account(core.account.Account)
+    /// Spotify's page for the sign-in is ready to be shown.
+    SignInPage { url: str }
+    Trouble(core.account.Trouble)
+    Sound(core.sound.Sound)
+}
+
+/// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
+@derive(Copy, Eq, Show) pub struct Sight { pub y: f32 = 0.0, pub h: f32 = 0.0 }
+
+@derive(Copy, Eq, Show) pub enum Load { Waiting, Ready, Failed }
+
+pub struct State {
+    pub now_ms: u64 = 0
+    pub sound: core.sound.Sound = .Starting
+    /// What the field for the Soloist key holds. Gone as soon as it is saved.
+    pub key: str = ""
+    /// Whether [[key]] was turned down.
+    pub key_refused: bool = false
+    pub player: core.player.Player = core.player.Player {}
+    pub upcoming: Vec<core.music.Track> = []
+    pub library: Vec<core.music.Collection> = []
+    /// Address of the open collection.
+    pub open: str = ""
+    /// Whether the listener picked the page. Until then the first list opens by itself.
+    pub chose: bool = false
+    /// Counts the pages opened, so that a late answer for an earlier one is recognized.
+    pub visit: u64 = 0
+    pub tracks: Vec<core.music.Track> = []
+    /// Whether more of [[tracks]] is on its way.
+    pub more: bool = false
+    /// How long all of [[tracks]] take. Kept, since a long list is too long to add up in every
+    /// frame.
+    pub length_ms: u64 = 0
+    pub load: Load = .Waiting
+    pub sight: Sight = Sight {}
+    pub covers: Covers = Covers {}
+    pub account: core.account.Account = .Unknown
+    /// Whether the page asks for the client ID.
+    pub asks_id: bool = false
+    pub id: str = ""
+    pub id_refused: bool = false
+    pub trouble: Option<core.account.Trouble> = .None
+    /// The last song started here came from the liked songs. Soloist cannot tell.
+    pub from_liked: bool = false
+    /// Where the seek bar is held.
+    pub scrub: Option<u64> = .None
+    /// When to stop waiting for Soloist to confirm.
+    pub confirm_by_ms: Option<u64> = .None
+    pub outbox: Vec<Effect> = []
+}
+
+pub fn State.start(now_ms: u64) -> State {
+    let s = State { now_ms }
+    s.outbox.push(.FindAccount)
+    s.outbox.push(.StartSound)
+    s
+}
+
+pub fn State.collection(s: State) -> Option<core.music.Collection> {
+    for c in s.library { if c.uri == s.open { return .Some(c.clone()) } }
+    .None
+}
+
+/// The position to show: under the hand that holds the bar, or where the song is.
+pub fn State.position(s: State) -> u64 { s.scrub ?? s.player.position(s.now_ms) }
+
+/// Whether what plays was started from the list at `uri`.
+pub fn State.plays(s: State, uri: str) -> bool {
+    let context = s.player.context
+    if uri != core.music.LIKED { return !uri.is_empty() && context == uri }
+    let elsewhere = ["spotify:playlist:", "spotify:album:"].any({ p => context.starts_with(p) })
+    s.from_liked && !elsewhere
+}
+
+/// How long nothing needs drawing or checking. `.None` lets the window sleep until something
+/// happens.
+pub fn State.rest_ms(s: State) -> Option<u64> {
+    let rest: Option<u64> = .None
+    // Up to the next full second of the song, when the clock changes.
+    if s.player.is_playing() && s.scrub.is_none() {
+        rest = .Some(1000 - s.player.position(s.now_ms) % 1000)
+    }
+    if s.confirm_by_ms is .Some(by) {
+        rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
+    }
+    if rest is .Some(ms) { .Some(std.num.max(ms, 20)) } else { .None }
+}
+
+/// Everything that is always true, whatever arrives in whatever order.
+pub fn State.is_sound(s: State) -> bool {
+    let scrub_fits = match s.scrub {
+        .Some(ms) => s.player.track.is_some() && ms <= s.player.length_ms()
+        .None => true
+    }
+    let songs_fit = s.load is .Ready || s.tracks.is_empty()
+    let still = s.sound is .Ready || !s.player.is_playing()
+    let full = s.outbox.len() <= OUTBOX_MAX
+    scrub_fits && songs_fit && still && full && s.covers.is_sound()
+}
+
+/// The only way into the outbox.
+priv fn send(mut s: State, move effect: Effect) {
+    assert s.outbox.len() < OUTBOX_MAX
+    s.outbox.push(effect)
+}
+
+/// Sends a press to Soloist and expects to hear of it.
+priv fn press(mut s: State, move c: core.soloist.Command) {
+    if !(s.sound is .Ready) { return }
+    s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
+    send(mut s, .Soloist(c))
+}

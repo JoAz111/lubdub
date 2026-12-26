@@ -4,8 +4,7 @@ Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
 sign-in, playlists, liked songs, and starting a song in a list.
-**Tried with a real account:** pairing, playing and covers.
-**Not yet tried with one:** sign-in, the library, and starting a song in a list.
+**Tried with a real account:** pairing, playing, covers, sign-in and the library.
 **Not built:** search, saved albums, media keys and an installer.
 
 ## Goals
@@ -80,6 +79,8 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 `spotify` for the account and the library, `outside` for the live and the pretended outside with
 covers and wake-ups, and `platform`. Tests sit beside what they test. The folders only sort the
 files. A module keeps its short name, as Blood's style guide has it.
+In `core`, only the state is large enough for a folder: `state` for what there is, `update` for
+presses, `news` for answers, and `covers`.
 
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
@@ -265,7 +266,7 @@ The window shows and controls what Soloist plays. It passes when:
 4. A media key works.
 5. It plays for an hour without crashing or steadily growing in memory.
 
-**2. Your library.** Built, and to be tried with a real account. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
+**2. Your library.** Done. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
 playlist.
 
 **3. Everyday use.** Search, the queue, the cache, an app icon and an installer.

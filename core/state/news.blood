@@ -1,0 +1,83 @@
+/// What each answer from outside changes. Anything may come late, twice, or never.
+namespace core.state
+
+priv fn song_uri(s: State) -> str { if s.player.track is .Some(t) { t.uri.clone() } else { "" } }
+
+priv fn hear(mut s: State, move event: core.soloist.Event) {
+    // A late word from a player that has stopped since. Every connection starts with `Auth`.
+    if !(event is .Auth { .. } || s.sound is .Ready) { return }
+    let before = song_uri(s)
+    let waiting = s.confirm_by_ms.is_some()
+    // "Sent" is no confirmation, and neither is what we cannot read.
+    if !(event is .Sent { .. } | .Unknown { .. } | .Queue { .. }) { s.confirm_by_ms = .None }
+    match move event {
+        .Auth { logged_in, active } => {
+            s.player.active = active
+            set_sound(mut s, if logged_in { .Ready } else { .Unpaired })
+        }
+        .State(p) => s.player = p
+        .Track(t) => s.player.track = t
+        .Status(status) => {
+            if !(status is .Playing) { s.player.hold(s.now_ms, 0.0) }
+            s.player.status = status
+        }
+        .Position(a) => s.player.anchor = a
+        .Volume { percent } => s.player.volume = percent
+        .Options { shuffle, repeat } => {
+            s.player.shuffle = shuffle
+            s.player.repeat = repeat
+        }
+        .Context { uri } => s.player.context = uri
+        .Device { active } => s.player.active = active
+        .Queue { upcoming } => s.upcoming = upcoming
+        // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
+        // would go on forever.
+        .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
+        .Sent { .. } | .Unknown { .. } => {}
+    }
+    // A held seek bar belongs to the song it was taken from.
+    if s.scrub is .Some(ms) {
+        let same = s.player.track.is_some() && song_uri(s) == before
+        s.scrub = if same { .Some(std.num.min(ms, s.player.length_ms())) } else { .None }
+    }
+}
+
+pub fn receive(mut s: State, move news: News) {
+    match move news {
+        .Soloist(event) => hear(mut s, event)
+        .Library { items } => {
+            s.library = items
+            if !s.chose && s.open.is_empty() && s.library.len() > 0 {
+                let first = s.library[0].uri.clone()
+                open(mut s, first)
+            }
+        }
+        .Tracks { visit, offset, tracks, more } => {
+            if visit == s.visit { add_tracks(mut s, offset, tracks, more) }
+        }
+        // Songs that are already here stay.
+        .Sound(sound) => set_sound(mut s, sound)
+        .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
+        .NoCover { art } => s.covers.lose(art)
+        .Account(account) => set_account(mut s, account)
+        // Stopped meanwhile: nobody waits for the page.
+        .SignInPage { url } => if s.account is .Browser { send(mut s, .OpenPage { url }) }
+        .Trouble(why) => {
+            if why is .Expired { set_account(mut s, .SignedOut) }
+            s.trouble = .Some(why)
+        }
+    }
+}
+
+priv fn add_tracks(mut s: State, offset: u64, move tracks: Vec<core.music.Track>, more: bool) {
+    if offset == 0 {
+        s.tracks = []
+        s.length_ms = 0
+    }
+    // A gap: something in between was lost, and what follows would be in the wrong place.
+    if offset != s.tracks.len() { return }
+    for t in tracks { s.length_ms = s.length_ms.saturating_add(t.duration_ms) }
+    s.tracks.append_move(tracks)
+    s.more = more
+    s.load = .Ready
+}

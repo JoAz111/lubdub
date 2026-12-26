@@ -1,0 +1,212 @@
+/// What each press of the listener changes. It shows at once, and Soloist confirms it later.
+namespace core.state
+
+/// Leaves the open page for the one at `uri`, or for what plays when that is empty.
+priv fn turn_to(mut s: State, uri: str) {
+    s.open = uri.clone()
+    s.visit += 1
+    s.tracks = []
+    s.more = false
+    s.length_ms = 0
+    s.sight.y = 0.0
+    s.load = .Waiting
+}
+
+priv fn open(mut s: State, uri: str) {
+    if uri == s.open && !(s.load is .Failed) { return }
+    turn_to(mut s, uri)
+    s.asks_id = false
+    s.trouble = .None
+    match s.collection() {
+        .Some(list) => send(mut s, .LoadTracks { visit: s.visit, list })
+        .None => s.load = .Failed
+    }
+}
+
+priv fn toggle(mut s: State) {
+    if !(s.sound is .Ready) { return }
+    if s.player.is_playing() {
+        s.player.hold(s.now_ms, 0.0)
+        s.player.status = .Paused
+        press(mut s, .Pause)
+    } else if s.player.track.is_some() {
+        s.player.hold(s.now_ms, 1.0)
+        s.player.status = .Playing
+        press(mut s, .Resume)
+    } else {
+        // Nothing is loaded: take over from the account's other devices, and go on from there.
+        press(mut s, .Activate)
+        press(mut s, .Resume)
+    }
+}
+
+/// Nothing can play until the sound is ready, so nothing may look as if it did.
+priv fn set_sound(mut s: State, sound: core.sound.Sound) {
+    let was_ready = s.sound is .Ready
+    s.sound = sound
+    if sound is .Ready {
+        if was_ready { return }
+        send(mut s, .Soloist(.GetState))
+        send(mut s, .Soloist(.GetQueue))
+        return
+    }
+    s.confirm_by_ms = .None
+    if s.player.is_playing() {
+        s.player.hold(s.now_ms, 0.0)
+        s.player.status = .Paused
+    }
+}
+
+priv fn play_row(mut s: State, at: u64) {
+    if !(s.sound is .Ready) { return }
+    let .Some(t) = s.tracks.get_cloned(at) else { return }
+    s.trouble = .None
+    s.from_liked = s.open == core.music.LIKED
+    if s.from_liked {
+        let uris: Vec<str> = []
+        for i in at..std.num.min(s.tracks.len(), at + THESE_MAX) {
+            uris.push(s.tracks[i].uri.clone())
+        }
+        send(mut s, .PlayThese { uris })
+    } else { send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() }) }
+    s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
+    s.player.status = .Buffering
+    s.player.track = .Some(t)
+    s.scrub = .None
+    s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
+}
+
+/// The seek bar was let go: this is where the song goes on.
+priv fn drop(mut s: State) {
+    let .Some(ms) = s.scrub else { return }
+    s.scrub = .None
+    s.player.anchor = core.player.Anchor {
+        position_ms: ms,
+        stamp_ms: s.now_ms,
+        speed: if s.player.status is .Playing { 1.0 } else { 0.0 },
+    }
+    press(mut s, .Seek { ms })
+}
+
+priv fn save_key(mut s: State) {
+    let .Some(key) = core.sound.Key.read(s.key) else {
+        s.key_refused = true
+        return
+    }
+    s.key = ""
+    set_sound(mut s, .Installing)
+    send(mut s, .SaveKey { key })
+}
+
+priv fn sign_in(mut s: State, move id: Option<core.account.ClientId>) {
+    s.asks_id = false
+    s.trouble = .None
+    s.account = .Browser
+    send(mut s, .SignIn { id })
+}
+
+priv fn save_id(mut s: State) {
+    let .Some(id) = core.account.ClientId.read(s.id) else {
+        s.id_refused = true
+        return
+    }
+    sign_in(mut s, .Some(id))
+}
+
+priv fn set_account(mut s: State, account: core.account.Account) {
+    let before = s.account
+    s.account = account
+    s.trouble = .None
+    if account is .SignedIn {
+        if !(before is .SignedIn) { send(mut s, .LoadLibrary) }
+        return
+    }
+    if account is .Browser { return }
+    // Someone else may be next.
+    s.library = []
+    s.chose = false
+    turn_to(mut s, "")
+}
+
+priv fn update_account(mut s: State, move msg: AccountMsg) {
+    match move msg {
+        .SignIn => match s.account {
+            .NeedsId => s.asks_id = true
+            .SignedOut => sign_in(mut s, .None)
+            .Unknown | .Browser | .SignedIn => {}
+        }
+        .IdText { text } => {
+            s.id = text
+            s.id_refused = false
+        }
+        .SaveId => save_id(mut s)
+        .ChangeId => {
+            s.asks_id = true
+            if s.account is .Browser { send(mut s, .StopSignIn) }
+        }
+        .OpenAppsPage => send(mut s, .OpenPage { url: core.account.APPS_PAGE.clone() })
+        .StopSignIn => {
+            s.asks_id = false
+            if s.account is .Browser { send(mut s, .StopSignIn) }
+        }
+        .SignOut => if s.account is .SignedIn { send(mut s, .SignOut) }
+    }
+}
+
+/// Shows the change at once. Soloist's next event confirms or corrects it.
+pub fn update(mut s: State, move msg: Msg) {
+    match move msg {
+        .Tick => if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
+            s.confirm_by_ms = .None
+            send(mut s, .Soloist(.GetState))
+        }
+        .Open { uri } => {
+            s.chose = true
+            open(mut s, uri)
+        }
+        .PlayRow { at } => play_row(mut s, at)
+        .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
+            press(mut s, .Enqueue { uri: t.uri })
+        }
+        .Toggle => toggle(mut s)
+        .Next => press(mut s, .Next)
+        .Previous => press(mut s, .Previous)
+        .Scrub { ms } => if s.player.track.is_some() {
+            s.scrub = .Some(std.num.min(ms, s.player.length_ms()))
+        }
+        .Drop => drop(mut s)
+        .CancelScrub => s.scrub = .None
+        .Volume { percent } => {
+            if percent == s.player.volume { return }
+            s.player.volume = percent
+            // A drag sends many. Only the last one that has not left yet counts.
+            s.outbox.retain { e => !(e is .Soloist(.Volume { .. })) }
+            press(mut s, .Volume { percent })
+        }
+        .Shuffle => {
+            s.player.shuffle = !s.player.shuffle
+            press(mut s, .Shuffle { on: s.player.shuffle })
+        }
+        .Repeat => {
+            s.player.repeat = s.player.repeat.next()
+            press(mut s, .Repeat { mode: s.player.repeat })
+        }
+        .KeyText { text } => {
+            s.key = text
+            s.key_refused = false
+        }
+        .SaveKey => save_key(mut s)
+        .ChangeKey => set_sound(mut s, .NeedsKey)
+        .OpenKeyPage => send(mut s, .OpenPage { url: core.sound.KEY_PAGE.clone() })
+        .Retry => {
+            set_sound(mut s, .Starting)
+            send(mut s, .StartSound)
+        }
+        .ShowNow => {
+            s.chose = true
+            s.asks_id = false
+            if !s.open.is_empty() { turn_to(mut s, "") }
+        }
+        .Account(about) => update_account(mut s, about)
+    }
+}
