@@ -117,9 +117,3 @@ pub fn missing_hint() -> Option<str> {
     if !(std.os.target() is .MacOs) { return .None }
     .Some(LOCAL_NETWORK.clone())
 }
-
-/// How often the window has to look for messages by itself. `.None` where a message can wake it,
-/// which Blood cannot do on Windows yet.
-pub fn look_every_ms() -> Option<u64> {
-    if std.os.target() is .Windows { .Some(100) } else { .None }
-}

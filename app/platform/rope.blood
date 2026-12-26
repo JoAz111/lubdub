@@ -1,0 +1,8 @@
+/// What rings the window's bell. See [[app.bell]].
+namespace app.platform
+
+/// The one call that Blood's window takes from any thread. `ui.WindowHost` has it too, but may not
+/// be shared, because the rest of it belongs to the window's own thread.
+pub shareable extern service Rope {
+    fn post_event(window: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}

@@ -4,6 +4,8 @@ Package {
     version: "0.0.1"
     entry: "app.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // The call that wakes the window, which `ui` brings along. See `app.bell`.
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
     deps: [
         Dep { name: "core", caps: [] }
         Dep {

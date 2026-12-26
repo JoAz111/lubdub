@@ -77,6 +77,19 @@ test "the shortcut leads to the search field, and what is typed there is only a 
     assert s.albums.len() == 1 && s.tracks.len() > 0
 }
 
+test "the way back is beside the page and never over a cover" {
+    let (s, _) = house()
+    core.state.update(mut s, .Find)
+    let w = ui.Scene.open<core.state.Msg>(1024, 860.0, 540.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let back = ui.key("root").child("top").child("side").child("lights").child("back").child("hit")
+    let r = w.rect_of(back) ?? ui.Rect.zero()
+    assert r.w > 0.0 && r.x + r.w <= app.look.SIDEBAR_W
+    press(mut w, mut s, back, 0.5)
+    assert s.history.is_empty()
+}
+
 test "white text can be read on the color of every cover" {
     for i in 0..9u64 {
         let tint = app.look.tint(app.demo.paint("demo:$i"))

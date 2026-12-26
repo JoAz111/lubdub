@@ -1,57 +1,45 @@
-/// Wakes the window from another thread. The window can watch a socket, so this is one that
-/// talks to itself. It costs nothing while nobody rings.
+/// Wakes the window from another thread. Blood's window takes such calls from anywhere, on every
+/// system. It costs nothing while nobody rings.
 namespace app.bell
 
-/// Linear through its lock, and not by name: threads may share only such a struct.
+/// Linear through its fields, and not by name: threads may share only such a struct.
 pub struct Bell {
-    priv fd: Mutex<std.os.Fd>
-    priv raw: i32
+    /// The window's handle, 0 while there is none. The window knows by itself when a handle is old.
+    priv window: std.sync.Atomic<u64>
     /// Rung and not yet answered: more rings would add nothing.
     priv rung: std.sync.Atomic<bool>
 }
 
-pub fn Bell.open() -> Bell needs { std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Net.socket(.V4, .Datagram)?
-    errdefer std.sys.Net.close_quiet(move fd)
-    std.sys.Net.bind(fd, .V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 })?
-    let port = std.sys.Net.local_port(fd)?
-    // Connected to itself, it hears nobody else.
-    std.sys.Net.connect_fd(fd, .V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port })?
-    std.sys.Net.set_nonblocking(fd, true)?
-    let raw = fd.borrow().raw_fd()
-    Bell { fd: Mutex.new(move fd), raw, rung: std.sync.Atomic.new(false) }
+pub fn Bell.new() -> Bell {
+    Bell { window: std.sync.Atomic.new(0), rung: std.sync.Atomic.new(false) }
 }
 
-/// What the window watches.
-pub fn Bell.raw(b: Bell) -> i32 { b.raw }
+/// Says which window to wake. Read the messages after this: nobody rang for the earlier ones.
+pub fn Bell.hang(b: Bell, window: u64) { b.window.store(window, .SeqCst) }
+
+/// Above everything that a window sends to itself, so that it only wakes.
+priv const RING: u64 = 0x4c44
 
 /// Call it after leaving a message, from any thread.
-pub fn Bell.ring(b: Bell) needs { std.sys.Net } {
-    let (_, first) = b.rung.compare_exchange(false, true, .AcqRel, .Acquire)
+pub fn Bell.ring(b: Bell) needs { app.platform.Rope } {
+    b.pull { window => app.platform.Rope.post_event(window, RING, 0, 0, 0) != 0 }
+}
+
+/// Calls `wake` unless the window is already being woken. `wake` says whether it worked.
+pub fn Bell.pull(b: Bell, wake: u64 -> bool) {
+    let window = b.window.load(.SeqCst)
+    if window == 0 { return }
+    let (_, first) = b.rung.compare_exchange(false, true, .SeqCst, .SeqCst)
     if !first { return }
     // A ring that fails is not lost: the next one tries again.
-    let sent = b.fd.with { mut fd => (try std.sys.Net.send(fd, [1u8])).is_ok() }
-    if !sent { b.rung.store(false, .Release) }
+    if !wake(window) { b.rung.store(false, .SeqCst) }
 }
 
-/// Call it before reading the messages, so that one left meanwhile rings again. A ring can arrive
-/// behind an earlier answer, so this empties the socket whatever the mark says.
-pub fn Bell.answer(b: Bell) needs { std.sys.Net } {
-    b.fd.with { mut fd =>
-        let heard = std.bytes.Bytes.with_capacity(RINGS_MAX)
-        for _ in 0..RINGS_MAX {
-            if (std.sys.Net.readable(fd) ?? 0) == 0 { break }
-            if (try std.sys.Net.recv_upto(fd, mut heard, 1)).is_err() { break }
-        }
-    }
-    b.rung.store(false, .Release)
-}
+/// Call it before reading the messages, so that one left meanwhile rings again.
+pub fn Bell.answer(b: Bell) { b.rung.store(false, .SeqCst) }
 
-/// More than can ever wait at once. What is left would only wake the window again.
-priv const RINGS_MAX: u64 = 8
-
-pub fn Bell.close(move b: Bell) needs { std.sys.Net } {
-    let Bell { fd, rung, .. } = move b
+pub fn Bell.close(move b: Bell) {
+    let Bell { window, rung } = move b
+    let _ = std.sync.Atomic.into_inner(move window)
     let _ = std.sync.Atomic.into_inner(move rung)
-    std.sys.Net.close_quiet(Mutex.into_inner(move fd))
 }

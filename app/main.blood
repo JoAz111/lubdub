@@ -19,7 +19,6 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64
 
 priv fn shell(
     s: core.state.State,
-    bell: Option<i32>,
     shot: bool,
     mut sh: ui.app.Shell<ui.app.Main, core.state.Msg>,
 ) {
@@ -34,11 +33,6 @@ priv fn shell(
     // Each message draws the window again, so nothing repeats without a reason.
     let rest: Option<u64> = if shot { Option.Some(250) } else { s.rest_ms() }
     if rest is .Some(ms) { sh.every("tick", std.time.millis(ms.to_i64()), .Tick) }
-    // Something came back from outside.
-    if bell is .Some(fd) { sh.fd(fd, .Tick) }
-    if app.platform.look_every_ms() is .Some(ms) {
-        sh.every("look", std.time.millis(ms.to_i64()), .Tick)
-    }
 }
 
 /// How often in a row an answer may lead to a new question before the window is drawn again.
@@ -92,7 +86,6 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
     let opened_ms = now_ms()
     let s = core.state.State.start(opened_ms)
     if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
-    let bell = app.Outside.bell()
     let r = ui.app.Runner.open<ui.app.Main, core.state.Msg>()
     let code: u8 = 0
     // Ends: when the window closes, or once the picture is saved.
@@ -102,6 +95,7 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
         for _ in 0..ROUNDS_MAX {
             if !r.is_open(ui.app.MAIN) { break }
             s.now_ms = now_ms()
+            app.Outside.hang_bell(r.window_handle(ui.app.MAIN))
             if work(mut s, mut r) { r.invalidate(ui.app.MAIN) }
             if s.outbox.is_empty() { break }
         }
@@ -110,7 +104,7 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
         if app.view.in_sight(s) != before { r.invalidate(ui.app.MAIN) }
         let going = r.next(
             mut s,
-            { s, mut sh => shell(s, bell, o.shot.is_some(), mut sh) },
+            { s, mut sh => shell(s, o.shot.is_some(), mut sh) },
             { _, s, mut v => app.view.draw(s, mut v) },
             { mut s, move msg, mut cmds =>
                 s.now_ms = now_ms()
@@ -132,6 +126,7 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
 
 /// What the real outside uses of this computer.
 priv bundle Computer = {
+    app.platform.Rope,
     std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
@@ -150,7 +145,7 @@ priv const COVERS_MAX: u64 = 1_024
 
 /// Joins the window to Spotify.
 priv fn live(o: Options) -> u8 needs { Computer } fails { std.sys.IoError } {
-    let bell = app.bell.Bell.open()?
+    let bell = app.bell.Bell.new()
     defer bell.close()
     let desk = app.link.Desk.open()?
     defer desk.release()
@@ -203,6 +198,7 @@ priv fn together(
 }
 
 priv bundle Everything = {
+    app.platform.Rope,
     std.sys.Host,
     std.tasks.PoolTasks,
     ui.WindowHost,

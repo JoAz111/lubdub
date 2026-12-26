@@ -5,8 +5,8 @@ Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
 sign-in, playlists, saved albums, liked songs, starting a song in a list, search, artist pages, and
 the sound quality.
-**Tried with a real account:** pairing, playing, covers, sign-in and the library.
-**Not yet tried with one:** search, saved albums and artist pages.
+**Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
+**Not yet tried with one:** saved albums and artist pages.
 **Not built:** media keys and an installer.
 
 ## Goals
@@ -105,12 +105,10 @@ current position from those. Don't poll for it.
 
 ## Background work
 
-Workers put messages on a `std.sync.Channel` and ring `app.bell`, a loopback socket that talks to
-itself. The window watches it with `Shell.fd`, wakes, and drains the channel. The other way,
+Workers put messages on a `std.sync.Channel` and ring `app.bell`, which calls Blood's thread-safe
+`post_event`. The window wakes and drains the channel, on every system. The other way,
 a `std.sys.Waker` wakes the thread that waits for Soloist. Nobody looks at a clock to find out
 whether something happened.
-
-Blood can't watch a socket from a window on Windows yet, so there the window looks every 100 ms.
 
 The library has three threads: account, lists, and presses. A press never waits for a long list, and
 opening another list ends the loading of the last one.
@@ -286,7 +284,7 @@ Looked at on 26 December 2026, in v0.0.23.
 | `objc` | Next: media keys on the Mac without any C |
 | `ui.kit` tooltips and menus | Next: names for the buttons, and actions for a song |
 | `ui.web` | Later: the demo in a browser |
-| `WindowHost.post_event` | Could replace `app.bell`, but Blood does not let threads share `WindowHost` |
+| `post_event` | Wakes the window from a thread, shared the way that Blood's own terminal does it |
 | `cache` | No: a cover that is still loading must not be thrown out, and `Lru` cannot be told so |
 | `ui.desktop` credentials | No: macOS would ask for the password after every new version of an unsigned app |
 | `ui.kit.slider` | No: it cannot tell a drag that was let go from one that was called off |

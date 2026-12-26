@@ -15,8 +15,8 @@ pub service Outside {
     fn ask(move effect: core.state.Effect, now_ms: u64)
     /// Everything that came back since the last call.
     fn collect(now_ms: u64) -> Vec<Parcel>
-    /// What the window can watch to learn that something came back.
-    fn bell() -> Option<i32>
+    /// The window to wake when something came back.
+    fn hang_bell(window: u64)
 }
 
 /// Where the threads leave what they found.
@@ -28,7 +28,7 @@ pub shareable service Mail {
 pub const MAIL_MAX: u64 = 256
 
 pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
-    needs { std.sys.Net }
+    needs { app.platform.Rope }
 {
     fn post(move parcel: Parcel) {
         if box.send(move parcel).is_ok() { bell.ring() }
@@ -41,7 +41,7 @@ pub layer Outside.Live(
     wanted: std.sync.Channel<core.music.Art>,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
-): Outside needs { Mail, std.sys.Net, ui.desktop.Host } {
+): Outside needs { Mail, ui.desktop.Host } {
     fn ask(move effect: core.state.Effect, _now_ms: u64) {
         match move effect {
             .Soloist(command) => link.tell(.Say { command })
@@ -78,5 +78,5 @@ pub layer Outside.Live(
         }
         out
     }
-    fn bell() -> Option<i32> { .Some(bell.raw()) }
+    fn hang_bell(window: u64) { bell.hang(window) }
 }

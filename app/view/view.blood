@@ -118,7 +118,21 @@ priv fn now_item(s: core.state.State, mut v: ui.View<core.state.Msg>) {
 priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     v.col("side", ui.Box { w: .Fixed(app.look.SIDEBAR_W), h: .Fill, style: ground }) { mut v =>
-        v.spacer("lights", .Fill, .Fixed(app.look.HEAD_H))
+        // Beside the window's own buttons, where no cover can ever scroll below it.
+        v.row(
+            "lights",
+            ui.Box {
+                w: .Fill,
+                h: .Fixed(app.look.HEAD_H),
+                align: .Center,
+                justify: .End,
+                pad: ui.Insets.xy(12.0, 0.0),
+            },
+        ) { mut v =>
+            if !s.history.is_empty() {
+                symbol(mut v, "back", "chevron.left", "Back", 32.0, 15.0, app.look.INK, .Back)
+            }
+        }
         search_field(s, mut v)
         now_item(s, mut v)
         v.row(
@@ -367,7 +381,6 @@ priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             .Search => search_page(s, inner, mut v)
             .List { list } => list_page(s, list, inner, mut v)
         }
-        if !s.history.is_empty() { back_button(mut v) }
     }
 }
 
@@ -377,14 +390,6 @@ priv fn page_pad() -> ui.Insets {
         top: app.look.HEAD_H + 12.0,
         right: app.look.GAP,
         bottom: app.look.GAP,
-    }
-}
-
-/// Above the page, in line with the window's own buttons.
-priv fn back_button(mut v: ui.View<core.state.Msg>) {
-    let pad = ui.Insets { left: app.look.GAP - 8.0, top: 12.0, right: 0.0, bottom: 0.0 }
-    v.row("back", ui.Box { w: .Hug, h: .Hug, pad }) { mut v =>
-        symbol(mut v, "b", "chevron.left", "Back", 32.0, 15.0, app.look.INK, .Back)
     }
 }
 

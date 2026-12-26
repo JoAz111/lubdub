@@ -1,37 +1,27 @@
 namespace app.bell
 
-/// Whether the window would wake. The system may take a moment to deliver a ring.
-priv fn waiting(b: Bell) -> bool needs { std.sys.Clock, std.sys.Net } {
-    for _ in 0..20 {
-        if b.fd.with({ mut fd => (std.sys.Net.readable(fd) ?? 0) > 0 }) { return true }
-        std.sys.Clock.sleep(std.time.millis(2))
+/// How many of `times` rings reach `window`.
+priv fn woken(b: Bell, times: u64, works: bool = true) -> u64 {
+    let count: u64 = 0
+    for _ in 0..times {
+        b.pull { _ =>
+            count += 1
+            works
+        }
     }
-    false
+    count
 }
 
-test "a ring wakes once, however often it is rung, and an answer ends it" {
-    provide { std.sys.Host } {
-        let b = Bell.open()?
-        defer b.close()
-        assert !waiting(b)
-        for _ in 0..100 { b.ring() }
-        assert waiting(b)
-        b.answer()
-        assert !waiting(b)
-        b.ring()
-        assert waiting(b)
-    }
-}
-
-test "a ring that arrives behind the answer does not wake the window forever" {
-    provide { std.sys.Host } {
-        let b = Bell.open()?
-        defer b.close()
-        // The window looked after the mark was set and before the byte came.
-        b.ring()
-        b.rung.store(false, .Release)
-        assert waiting(b)
-        b.answer()
-        assert !waiting(b)
-    }
+test "a window is woken once until it answers, and not before it is there" {
+    let b = Bell.new()
+    defer b.close()
+    assert woken(b, 3) == 0
+    b.hang(5)
+    assert woken(b, 100) == 1
+    b.answer()
+    assert woken(b, 100) == 1
+    b.answer()
+    // A ring that failed does not silence the next one.
+    assert woken(b, 3, false) == 3
+    assert woken(b, 3) == 1
 }

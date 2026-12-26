@@ -275,5 +275,5 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside {
             std.mem.take(mut p.out)
         }
     }
-    fn bell() -> Option<i32> { .None }
+    fn hang_bell(_window: u64) {}
 }
