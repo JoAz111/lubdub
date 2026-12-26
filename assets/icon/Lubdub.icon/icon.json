@@ -1,0 +1,44 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.06275,0.07843,0.07059,1.00000"
+  },
+  "groups" : [
+    {
+      "name" : "Heart",
+      "layers" : [
+        {
+          "image-name" : "Edges.svg",
+          "name" : "Edges",
+          "fill-specializations" : [
+            { "appearance" : "tinted", "value" : { "solid" : "extended-srgb:1,1,1,1" } }
+          ]
+        },
+        {
+          "image-name" : "Lub.svg",
+          "name" : "Lub",
+          "fill-specializations" : [
+            { "appearance" : "tinted", "value" : { "solid" : "extended-srgb:1,1,1,1" } }
+          ]
+        },
+        {
+          "image-name" : "Dub.svg",
+          "name" : "Dub",
+          "fill-specializations" : [
+            { "appearance" : "tinted", "value" : { "solid" : "extended-srgb:1,1,1,1" } }
+          ]
+        },
+        {
+          "image-name" : "Center.svg",
+          "name" : "Center",
+          "fill-specializations" : [
+            { "appearance" : "tinted", "value" : { "solid" : "extended-srgb:1,1,1,1" } }
+          ]
+        }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.4 },
+      "specular" : true,
+      "translucency" : { "enabled" : true, "value" : 0.1 }
+    }
+  ],
+  "supported-platforms" : { "squares" : "shared" }
+}
