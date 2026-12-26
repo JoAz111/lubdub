@@ -85,10 +85,11 @@ test "a name in a row opens its artist or its album, and does not play the row" 
 
 test "every spot has a heart and a menu, and the menu opens beside its button" {
     let (s, stage) = house()
-    core.state.update(mut s, .ShowNow)
+    core.state.update(mut s, .ToggleStage)
+    core.state.update(mut s, .ToggleQueue)
     let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
     let sh = ui.FakeShell {}
-    for spot in [core.state.Spot.Upcoming { at: 2 }, .Stage, .Playing, .Head, .Row { at: 1 }] {
+    for spot in [core.state.Spot.Upcoming { at: 2 }, .Playing, .Head, .Row { at: 1 }] {
         if spot is .Head { core.state.update(mut s, .Open { uri: "spotify:album:5" }) }
         settle(mut s, mut stage)
         w.invalidate()
@@ -125,6 +126,7 @@ priv fn strike(mut w: ui.Scene<core.state.Msg>, mut s: core.state.State, key: ui
 
 /// The menu of the song that plays, open.
 priv fn with_menu(mut s: core.state.State) -> ui.Scene<core.state.Msg> {
+    s.shows_queue = true
     let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)

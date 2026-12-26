@@ -71,7 +71,8 @@ priv fn wipe(mut s: State) {
 
 /// Leaves the open page for another one, with a way back.
 priv fn turn_to(mut s: State, move page: Page) {
-    if s.history.len() == HISTORY_MAX { let _ = s.history.remove(0) ?? Page.Now }
+    if s.history.len() == HISTORY_MAX { let _ = s.history.remove(0) ?? Page.Home }
+    s.shows_stage = false
     s.history.push(std.mem.replace(mut s.page, move page))
     wipe(mut s)
 }
@@ -81,9 +82,9 @@ priv fn load(mut s: State) {
     s.asks_id = false
     s.trouble = .None
     match s.page.clone() {
-        .Now => {}
         .Home => load_home(mut s)
         .Search => search(mut s)
+        .Settings => s.load = .Ready
         .List { list } => {
             let visit = s.visit
             if list.kind() is .Artist && recall(mut s, list.uri).is_some() { return }
@@ -96,6 +97,7 @@ priv fn load(mut s: State) {
 }
 
 priv fn open(mut s: State, move list: core.music.Collection) {
+    s.shows_stage = false
     if list.uri == s.open() {
         // Once more, only when it did not work.
         if !(s.load is .Failed) { return }
@@ -105,13 +107,16 @@ priv fn open(mut s: State, move list: core.music.Collection) {
 }
 
 priv fn go_back(mut s: State) {
+    // The page below it is the way back.
+    if std.mem.take(mut s.shows_stage) { return }
     if s.history.is_empty() { return }
-    s.page = s.history.pop() ?? Page.Now
+    s.page = s.history.pop() ?? Page.Home
     wipe(mut s)
     load(mut s)
 }
 
 priv fn show_search(mut s: State) {
+    s.shows_stage = false
     if s.page is .Search { return }
     turn_to(mut s, .Search)
     load(mut s)
@@ -152,9 +157,33 @@ priv fn load_home(mut s: State) {
 
 priv fn show_home(mut s: State) {
     s.asks_id = false
+    s.shows_stage = false
     if s.page is .Home { return }
     turn_to(mut s, .Home)
     load(mut s)
+}
+
+priv fn show_settings(mut s: State) {
+    s.asks_id = false
+    s.shows_stage = false
+    if s.page is .Settings { return }
+    turn_to(mut s, .Settings)
+    load(mut s)
+}
+
+/// Takes in a choice, and saves it.
+priv fn choose(mut s: State, choice: core.settings.Choice) {
+    let next = s.settings.with(choice)
+    if next == s.settings { return }
+    let restarts = s.settings.restarts(next)
+    if s.settings.stays != next.stays { send(mut s, .Stay { on: next.stays }) }
+    s.settings = next
+    send(mut s, .KeepSettings { settings: next })
+    // Without a key, or with a broken player, there is nothing to start again.
+    if restarts && s.sound is .Ready | .Unpaired | .Starting {
+        set_sound(mut s, .Starting)
+        send(mut s, .Tune { settings: next })
+    }
 }
 
 priv fn since(mut s: State, range: Range) {
@@ -168,8 +197,8 @@ priv fn since(mut s: State, range: Range) {
 /// Under which name the open page is remembered.
 priv fn key_of(s: State) -> str {
     match s.page {
-        .Now => ""
         .Home => "home:${s.range}"
+        .Settings => "settings"
         // No address starts like this.
         .Search => "search:${s.asked}"
         .List { list } => list.uri.clone()

@@ -11,12 +11,12 @@ priv fn word_button(
     strong: bool,
     move msg: core.state.Msg,
 ) {
-    let c = app.look.color(if strong { app.look.GREEN } else { app.look.RAISED })
+    let c = app.look.color(if strong { app.look.INK } else { app.look.RAISED })
     let st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, app.look.SEMIBOLD),
+        font: font(app.look.BODY, app.look.MEDIUM),
         color: .Some(app.look.color(if strong { app.look.GROUND } else { app.look.INK })),
-        radius: 18.0,
-        pad: ui.Insets.xy(18.0, 9.0),
+        corners: .Capsule,
+        pad: ui.Insets.xy(app.look.WIDE, app.look.NEAR),
         bg: .Some(c),
         hover_bg: .Some(ui.Color.mix_srgb(c, app.look.color(0xffffff), 0.1)),
         pressed_bg: .Some(ui.Color.mix_srgb(c, app.look.color(0), 0.15)),
@@ -25,15 +25,15 @@ priv fn word_button(
 }
 
 priv fn say(mut v: ui.View<core.state.Msg>, key: str, text: str, rgb: u32) {
-    let st = ink(mut v, font(14.0), rgb)
+    let st = ink(mut v, font(app.look.BODY), rgb)
     v.text_box(key, text, .Fill, .Hug, st)
 }
 
 priv fn field_style(mut v: ui.View<core.state.Msg>, empty: bool, refused: bool) -> ui.StyleId {
     v.style(ui.Style {
-        font: ui.Font.sized(14.0, app.look.TEXT),
-        radius: 8.0,
-        pad: ui.Insets.xy(12.0, 10.0),
+        font: font(app.look.BODY),
+        radius: app.look.RADIUS,
+        pad: ui.Insets.xy(app.look.APART, 10.0),
         color: .Some(app.look.color(if empty { app.look.MUTED } else { app.look.INK })),
         caret_ink: .Some(app.look.color(app.look.INK)),
         bg: .Some(app.look.color(app.look.SIDEBAR)),
@@ -58,9 +58,10 @@ priv fn key_form(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     if s.key_refused {
         say(mut v, "refused", "That does not look like a key. Copy it once more.", app.look.WRONG)
     }
-    v.row("go", ui.Box { gap: 10.0 }) { mut v =>
+    v.row("go", ui.Box { gap: app.look.NEAR }) { mut v =>
         word_button(mut v, "save", "Set up", true, .SaveKey)
         word_button(mut v, "page", "Get a key", false, .OpenKeyPage)
+        if s.changes_key { word_button(mut v, "keep", "Keep the old one", false, .Retry) }
     }
 }
 
@@ -75,8 +76,8 @@ priv fn setup(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         .Stopped { .. } => "No sound"
     }
     v.col("setup", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed(CARD_W), gap: 14.0 }) { mut v =>
-            line(mut v, "title", title, CARD_W, font(28.0, app.look.BOLD), app.look.INK)
+        v.col("card", ui.Box { w: .Fixed(CARD_W), gap: app.look.APART }) { mut v =>
+            line(mut v, "title", title, CARD_W, font(app.look.TITLE, app.look.BOLD), app.look.INK)
             match s.sound {
                 .Starting | .Ready => say(mut v, "wait", "A moment, please.", app.look.MUTED)
                 .Installing => say(mut v, "wait", "About 11 MB, only once.", app.look.MUTED)
@@ -102,7 +103,7 @@ priv fn setup(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 }
                 .Stopped { why } => {
                     say(mut v, "why", why.advice(), app.look.MUTED)
-                    v.row("go", ui.Box { gap: 10.0 }) { mut v =>
+                    v.row("go", ui.Box { gap: app.look.NEAR }) { mut v =>
                         word_button(mut v, "again", "Try again", true, .Retry)
                         if why is .Key | .Crashing {
                             word_button(mut v, "key", "Use another key", false, .ChangeKey)

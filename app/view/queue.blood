@@ -1,0 +1,105 @@
+/// What plays and what comes next, beside whatever is open.
+namespace app.view
+
+/// Soloist tells of ten by itself.
+priv const NEXT_MAX: u64 = 10
+priv const QUEUE_ROW: f32 = app.look.QUEUE_W - 2.0 * app.look.NEAR
+
+/// Whether the panel is there. A page that asks for something needs all the room.
+priv fn has_queue(s: core.state.State) -> bool {
+    s.shows_queue && s.sound is .Ready && !s.asks_id && !(s.account is .Browser)
+}
+
+priv fn queue(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
+    v.col("queue", ui.Box { w: .Fixed(app.look.QUEUE_W), h: .Fill, style: ground }) { mut v =>
+        let pad = ui.Insets.xy(app.look.NEAR, app.look.WIDE)
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+            queue_heading(mut v, "now-title", "Now playing", .None)
+            if s.player.track is .Some(t) {
+                v.stack("now", ui.Box { w: .Fill, h: .Fixed(app.look.ROW_H) }) { mut v =>
+                    queue_row(s, .Playing, t, mut v, mut places)
+                }
+            } else { queue_hint(mut v, "nothing", "Nothing.") }
+            v.spacer("gap", .Fill, .Fixed(app.look.WIDE))
+            queue_heading(mut v, "next-title", "Next up", s.source())
+            for i in 0..std.num.min(s.upcoming.len(), NEXT_MAX) {
+                v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed(app.look.ROW_H) }) { mut v =>
+                    queue_row(s, .Upcoming { at: i }, s.upcoming[i], mut v, mut places)
+                }
+            }
+            if s.upcoming.is_empty() { queue_hint(mut v, "none", "Nothing else is waiting.") }
+        }
+    }
+}
+
+priv fn queue_hint(mut v: ui.View<core.state.Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets.all(app.look.NEAR) }) { mut v =>
+        say(mut v, "t", text, app.look.MUTED)
+    }
+}
+
+/// `text`, and the list that the songs are from beside it.
+priv fn queue_heading(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    text: str,
+    from: Option<core.music.Link>,
+) {
+    let f = font(app.look.BODY, app.look.SEMIBOLD)
+    let pad = ui.Insets.xy(app.look.NEAR, 0.0)
+    v.row(
+        key,
+        ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: app.look.NEAR, pad },
+    ) { mut v =>
+        let left = QUEUE_ROW - 2.0 * app.look.NEAR - v.measure_text(text, f) - app.look.NEAR
+        let st = ink(mut v, f, app.look.INK)
+        v.text("t", text, st)
+        let .Some(list) = from else { return }
+        links(mut v, "from", [list.clone()], left, font(app.look.BODY), app.look.MUTED)
+    }
+}
+
+/// Soloist can only go on by one song, so a press opens the menu instead of playing this one.
+/// The heart and the button for the menu lie over the end of the names, and only under a pointer:
+/// so the names have the whole line.
+priv fn queue_row(
+    s: core.state.State,
+    spot: core.state.Spot,
+    t: core.music.Track,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    v.on_click(.Menu { spot })
+    let lit = row_style(mut v, false)
+    v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
+    let names_w = QUEUE_ROW - 2.0 * app.look.NEAR - 40.0 - app.look.APART
+    let pad = ui.Insets.xy(app.look.NEAR, 0.0)
+    v.row(
+        "row",
+        ui.Box { w: .Fill, h: .Fill, align: .Center, gap: app.look.APART, pad },
+    ) { mut v =>
+        cover(mut v, s, "art", t.art, "", 40.0, app.look.RADIUS_SMALL, mut places)
+        let rgb = if spot is .Playing { app.look.GREEN } else { app.look.INK }
+        song_names(mut v, t.title, t.artists, names_w, rgb)
+    }
+    let is_open = s.menu is .Some(m) && m.spot == spot
+    // As the row is under the pointer.
+    let ground = ui.Color.mix_srgb(
+        app.look.color(app.look.SIDEBAR),
+        app.look.color(app.look.INK),
+        0.1,
+    )
+    let over = v.style(ui.Style {
+        bg: .Some(ground),
+        radius: app.look.RADIUS,
+        opacity: if is_open { 1.0 } else { 0.0 },
+        hover_opacity: .Some(1.0),
+        inherit_hover: true,
+    })
+    v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+        v.row("over", ui.Box { w: .Hug, h: .Fill, align: .Center, style: over }) { mut v =>
+            tools(mut v, s, spot, t.uri, t.title, false)
+        }
+    }
+}

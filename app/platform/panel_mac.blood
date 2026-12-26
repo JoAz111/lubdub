@@ -131,16 +131,17 @@ priv const CLOSE: u64 = 0
 
 /// The red button hides Lubdub and leaves the music alone, as in other players on a Mac. A press on
 /// its icon in the Dock brings it back, which macOS does by itself. Cmd+W presses the same button,
-/// and Cmd+Q still ends everything.
-pub fn stay() needs { Apple } {
+/// and Cmd+Q still ends everything. Unless `on`, the button does the same as Cmd+Q.
+pub fn stay(on: bool) needs { Apple } {
     objc.with_autorelease_pool() {
         let .Some(app) = Windows.app(Windows.app_class()) else { return }
         let .Some(all) = Windows.all(app) else { return }
+        let action = objc.Runtime.sel_register(if on { c"hide:" } else { c"terminate:" })
         for i in 0..Windows.count(all) {
             let window = Windows.at(all, i) ?? continue
             let button = Windows.button(window, CLOSE) ?? continue
             Windows.set_target(button, app)
-            Windows.set_action(button, objc.Runtime.sel_register(c"hide:"))
+            Windows.set_action(button, action)
         }
     }
 }

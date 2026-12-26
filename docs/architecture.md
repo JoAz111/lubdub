@@ -4,8 +4,8 @@ Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
 sign-in, playlists, saved albums, liked songs, followed artists, starting a song in a list, search,
-the first page, artist and album pages, the page of the song that plays, hearts, the menu of a song
-or a list, and the sound quality.
+the first page, artist and album pages, the large cover, the queue, hearts, the menu of a song or a
+list, the settings, and the sound quality.
 **Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
 **Not yet tried with one:** the first page, saved albums, artist and album pages, followed artists,
 and hearts.
@@ -150,6 +150,17 @@ things follow from that:
 
 It works only while Lubdub runs, and stops as soon as an album, a playlist or an artist plays.
 
+## Settings
+
+There are few on purpose (`core/settings.blood`), in one file beside the lists. `app.link` reads it
+at the start, since Soloist takes most of them only when it starts. So a choice about its sound or
+its space starts it again, which stops the music. The page says so.
+
+**Fade** has no switch in Soloist. `core/state/fade.blood` moves its volume in small steps for 0.3
+seconds, before a pause and after it. Meanwhile, Soloist tells of volumes that nobody chose, so they
+are not shown. Lubdub gives the volume back before it quits. It would stay low only if Lubdub
+crashed in just that moment. Between two songs nothing fades: Soloist plays one at a time.
+
 ## Media keys and the system's panel
 
 A Mac shows what plays in the menu bar, and sends the media keys to the app that last said that it
@@ -164,7 +175,7 @@ either side.
 On a Mac, the red button and Cmd+W hide Lubdub, and the music goes on. A press on its icon in the Dock
 brings it back, and Cmd+Q ends it. Blood can hide a window too, but it cannot tell the red button
 from Cmd+Q yet, and does not show the window again. So `app.panel` gives the button the action of
-Cmd+H, and macOS does the rest. On Linux and Windows, closing the window ends Lubdub.
+Cmd+H, and macOS does the rest. In the settings, the button can end Lubdub instead. On Linux and Windows, closing the window ends Lubdub.
 
 Linux has MPRIS over D-Bus and Windows has System Media Transport Controls for the same purpose.
 Both fit behind the same service, `app.panel.Panel`, and are not built.

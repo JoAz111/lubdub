@@ -1,0 +1,112 @@
+namespace core.state
+
+priv fn fading() -> State {
+    let s = playing()
+    s.settings.fade = true
+    s.player.volume = core.player.percent(80)
+    s
+}
+
+/// Lets time pass as the window does, and gives back what Soloist was told: a volume, or -1 for a
+/// pause and -2 for going on.
+priv fn hear_fade(mut s: State, ms: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let end = s.now_ms + ms
+    // Ends: the time passes.
+    while s.now_ms < end {
+        for e in std.mem.take(mut s.outbox) {
+            match e {
+                .Soloist(.Volume { percent }) => {
+                    let n: u64 = percent
+                    out.push(n.to_i64())
+                    // Its echo must not move the slider.
+                    receive(mut s, .Soloist(.Volume { percent }))
+                }
+                .Soloist(.Pause) => out.push(-1)
+                .Soloist(.Resume) => out.push(-2)
+                _ => {}
+            }
+        }
+        assert s.player.volume == 80
+        s.now_ms = std.num.min(s.now_ms + std.num.max(s.rest_ms() ?? 1_000, 1), end)
+        update(mut s, .Tick)
+    }
+    out
+}
+
+test "a pause fades out, then gives the volume back, and the slider never moves" {
+    let s = fading()
+    update(mut s, .Toggle)
+    assert !s.player.is_playing()
+    // Soloist still plays, and says so.
+    receive(mut s, .Soloist(.Status(.Playing)))
+    assert !s.player.is_playing()
+    let told = hear_fade(mut s, 3_000)
+    let cut = told.find_index({ n => n == -1 }) ?? 0
+    assert cut > 5 && cut + 2 == told.len() && told[cut + 1] == 80
+    for i in 1..cut { assert told[i] < told[i - 1] }
+    assert s.fade.is_none()
+}
+
+test "after a pause the sound comes back from nothing, up to where it was" {
+    let s = fading()
+    update(mut s, .Toggle)
+    let _ = hear_fade(mut s, 3_000)
+    update(mut s, .Toggle)
+    assert s.player.is_playing()
+    let told = hear_fade(mut s, 3_000)
+    assert told[0] == 0 && told[1] == -2 && told[told.len() - 1] == 80
+    for i in 3..told.len() { assert told[i] >= told[i - 1] }
+}
+
+test "however fast the listener presses, the volume ends where it was" {
+    verify.property(seed: 9, trials: 300) { mut t =>
+        let s = fading()
+        let last: i64 = 80
+        for _ in 0..1 + t.pick(6) {
+            update(mut s, .Toggle)
+            for n in hear_fade(mut s, t.pick(1_200)) { if n >= 0 { last = n } }
+        }
+        let wants = s.player.is_playing()
+        let end = hear_fade(mut s, 3_000)
+        for n in end { if n >= 0 { last = n } }
+        last == 80 && s.fade.is_none() && s.player.is_playing() == wants
+    }
+}
+
+test "whoever pauses and quits at once finds the volume where it was" {
+    let s = fading()
+    update(mut s, .Toggle)
+    let _ = hear_fade(mut s, 100)
+    s.outbox = []
+    leave(mut s)
+    assert s.outbox == [Effect.Soloist(.Pause), Effect.Soloist(.Volume { percent: 80 })]
+}
+
+test "a choice is saved, and only one about the sound starts Soloist again" {
+    let s = State { sound: .Ready }
+    update(mut s, .Choose { choice: .Fade { on: true } })
+    let settings = core.settings.Settings { fade: true }
+    assert s.outbox == [Effect.KeepSettings { settings }] && s.sound is .Ready
+    s.outbox = []
+    // The same once more changes nothing.
+    update(mut s, .Choose { choice: .Fade { on: true } })
+    assert s.outbox.is_empty()
+    update(mut s, .Choose { choice: .Loudness { to: .Quiet } })
+    settings.loudness = .Quiet
+    assert s.outbox == [Effect.KeepSettings { settings }, .Tune { settings }]
+    assert s.sound is .Starting
+    s.outbox = []
+    update(mut s, .Choose { choice: .Stay { on: false } })
+    settings.stays = false
+    assert s.outbox == [Effect.Stay { on: false }, .KeepSettings { settings }]
+}
+
+test "settings are read as they were saved, and a file from before a setting keeps the others" {
+    verify.property(seed: 4, trials: 200) { mut t =>
+        let settings = t.draw<core.settings.Settings>()
+        (try std.json.decode<core.settings.Settings>(std.json.encode(settings))) == .Ok(settings)
+    }
+    let old = std.json.decode<core.settings.Settings>("{\"fade\":true}")?
+    assert old == core.settings.Settings { fade: true }
+}

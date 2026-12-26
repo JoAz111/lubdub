@@ -230,7 +230,7 @@ test "until a cover is there, the same one in another size stands in for it" {
 }
 
 test "of the largest covers, only a few are kept" {
-    let s = State { page: .Now }
+    let s = State { shows_stage: true }
     let w = Wall {}
     for i in 0..20u32 {
         s.player.track = .Some(core.music.Track { uri: "$i", large: "large $i" })

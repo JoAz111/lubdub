@@ -111,6 +111,9 @@ pub fn guarded(program: str, move args: Vec<str>) -> std.sys.Command {
 priv const LOCAL_NETWORK: str =
     "Not listed? In System Settings, turn on Local Network for the app you started this from."
 
+/// Whether a window can go and the app stay, with something to bring it back.
+pub fn can_hide() -> bool { std.os.target() is .MacOs }
+
 /// Why Spotify may not list this computer. macOS hides a player whose app may not use the local
 /// network, and says nothing. Started from a terminal, that app is the terminal.
 pub fn missing_hint() -> Option<str> {

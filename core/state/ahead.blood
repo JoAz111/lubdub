@@ -85,7 +85,7 @@ priv fn rings(s: State, all: Vec<Spotted>, screen: f32) -> (Vec<core.music.Art>,
     let (near, later): (Vec<core.music.Art>, Vec<str>) = ([], [])
     let known = std.Set.with_capacity<core.music.Art>(ranked.len())
     if s.player.track is .Some(t) {
-        let huge = if s.page is .Now { t.poster() } else { "" }
+        let huge = if s.shows_stage { t.poster() } else { "" }
         let small = core.music.Art { url: t.art.clone() }
         for art in [small, core.music.Art { url: huge, size: .Huge }] {
             if !art.url.is_empty() && known.insert(art.clone()) { near.push(art.clone()) }

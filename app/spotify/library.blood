@@ -16,6 +16,7 @@ pub enum Job {
     Search { visit: u64, text: str }
     PlayIn { context: str, track: str }
     PlayThese { uris: Vec<str> }
+    KeepSettings { settings: core.settings.Settings }
     Keep { thing: core.music.Thing, on: bool }
 }
 
@@ -25,7 +26,7 @@ pub fn Job.lane(j: Job) -> Lane {
     match j {
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
-        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } => .Presses
+        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
     }
 }
 
@@ -35,7 +36,7 @@ priv fn Job.visit(j: Job) -> Option<u64> {
         .Tracks { visit, .. } | .Home { visit, .. } => .Some(visit)
         .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .None
-        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } => .None
+        .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .None
     }
 }
 
@@ -194,6 +195,7 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             start(d, std.json.encode(PlayThese { uris, offset: At { uri } }))?
         }
         .Keep { thing, on } => keep(d, shelf, thing, on)?
+        .KeepSettings { settings } => shelf.keep_settings(settings)
     }
 }
 

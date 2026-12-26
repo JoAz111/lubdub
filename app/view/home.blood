@@ -5,27 +5,41 @@ priv const RANGES: [(core.state.Range, str); 3] = [
     (.Month, "4 weeks"), (.HalfYear, "6 months"), (.Year, "1 year"),
 ]
 
-/// How far back the favourites go.
+/// A line above the favourites, with how far back they go.
 priv fn ranges(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
-    v.row("since", ui.Box { w: .Fixed(width), h: .Fixed(64.0), align: .End, gap: 6.0 }) { mut v =>
-        let title = "Your favourites"
+    v.row("since", ui.Box { w: .Fixed(width), h: .Fixed(HEADING_H), align: .Center }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            line(mut v, "t", title, width - 260.0, font(22.0, app.look.BOLD), app.look.INK)
+            let f = font(app.look.HEADING, app.look.SEMIBOLD)
+            line(mut v, "t", "Your top artists", width - 250.0, f, app.look.INK)
         }
         for (range, name) in RANGES {
             let on = s.range == range
-            let paper = app.look.color(app.look.INK)
-            let st = v.style(ui.Style {
-                font: font(12.0, app.look.MEDIUM),
-                color: .Some(app.look.color(if on { app.look.INK } else { app.look.MUTED })),
-                hover_color: .Some(paper),
-                bg: .Some(paper.with_alpha(if on { LIT * 2.0 } else { 0.0 })),
-                radius: 14.0,
-                pad: ui.Insets.xy(12.0, 6.0),
-            })
-            v.button_styled(name, name, st, .Since { range })
+            quiet_button(mut v, name, name, if on { app.look.INK } else { app.look.FAINT },
+                .Since { range })
         }
     }
+}
+
+/// Words that can be pressed, and look like no button until the pointer is there.
+priv fn quiet_button(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    label: str,
+    rgb: u32,
+    move msg: core.state.Msg,
+) {
+    let paper = app.look.color(app.look.INK)
+    let st = v.style(ui.Style {
+        font: font(app.look.SMALL, app.look.MEDIUM),
+        color: .Some(app.look.color(rgb)),
+        hover_color: .Some(paper),
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(paper.with_alpha(app.look.HOVER)),
+        pressed_bg: .Some(paper.with_alpha(app.look.PRESSED)),
+        radius: app.look.RADIUS,
+        pad: ui.Insets.xy(app.look.NEAR, app.look.TIGHT + 2.0),
+    })
+    v.button_styled(key, label, st, move msg)
 }
 
 /// Whether this page needs a permission, and not only a heart that was pressed on it.
@@ -47,6 +61,18 @@ priv fn home_hint(s: core.state.State) -> Option<str> {
     }
 }
 
+/// The way in, wherever a page has nothing to show without it.
+priv fn way_in(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    match s.account {
+        .Unknown | .Browser | .SignedIn => {}
+        .NeedsId | .SignedOut => {
+            say(mut v, "hello", "Sign in to see your playlists and liked songs.", app.look.MUTED)
+            v.spacer("gap", .Fill, .Fixed(app.look.WIDE))
+            word_button(mut v, "in", "Sign in", true, .Account(.SignIn))
+        }
+    }
+}
+
 priv fn home_page(
     s: core.state.State,
     width: f32,
@@ -55,19 +81,28 @@ priv fn home_page(
 ) {
     v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
         if !(s.account is .SignedIn) {
-            say(mut v, "hello", "Sign in to see your music here.", app.look.MUTED)
+            way_in(s, mut v)
             return
         }
-        cards(s, "Played last", s.albums, .None, 1, width, mut v, mut places)
+        v.row("top", ui.Box { w: .Fixed(width), h: .Fixed(HEADING_H), align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let f = font(app.look.HEADING, app.look.SEMIBOLD)
+                if !s.albums.is_empty() {
+                    line(mut v, "t", "Played last", width - 100.0, f, app.look.INK)
+                }
+            }
+        }
+        card_lines(s, "last", s.albums, 1, width, mut v, mut places)
         // A short time may be empty when a longer one is not.
         if s.load is .Ready {
+            v.spacer("gap", .Fill, .Fixed(app.look.GAP))
             ranges(s, width, mut v)
-            cards(s, "Artists", s.artists, .None, 1, width, mut v, mut places)
-            some_songs(s, "Songs", 0, s.tracks.len(), width, mut v, mut places)
+            card_lines(s, "artists", s.artists, 1, width, mut v, mut places)
+            some_songs(s, "Your top songs", 0, s.tracks.len(), width, mut v, mut places)
         }
         if home_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
         if is_forbidden(s) {
-            v.spacer("gap", .Fill, .Fixed(14.0))
+            v.spacer("allow-gap", .Fill, .Fixed(app.look.WIDE))
             word_button(mut v, "allow", "Allow", true, .Account(.SignIn))
         }
     }

@@ -42,9 +42,15 @@ pub enum Msg {
     OpenKeyPage
     /// Tries once more to start the sound.
     Retry
-    /// What plays and what comes next, instead of a list.
-    ShowNow
+    /// The cover of the song that plays, over the page, or the page again.
+    ToggleStage
+    /// What comes next, beside the page.
+    ToggleQueue
     ShowHome
+    ShowSettings
+    Choose { choice: core.settings.Choice }
+    /// Shows where the source is.
+    OpenSource
     /// How far back the favourites on the first page go.
     Since { range: Range }
     /// Goes to the field for the search.
@@ -104,6 +110,12 @@ pub enum Effect {
     /// Starts Soloist, and downloads it first when it is missing.
     StartSound
     SaveKey { key: core.sound.Key }
+    /// For the next start.
+    KeepSettings { settings: core.settings.Settings }
+    /// Starts Soloist again, with these.
+    Tune { settings: core.settings.Settings }
+    /// Whether closing the window leaves the music alone.
+    Stay { on: bool }
     /// Shows a web page in the browser.
     OpenPage { url: str }
 }
@@ -146,6 +158,8 @@ pub enum News {
     SignInPage { url: str }
     Trouble(core.account.Trouble)
     Sound(core.sound.Sound)
+    /// As they were saved.
+    Settings(core.settings.Settings)
     /// A media key, or a press in the system's own panel.
     Key(core.player.Key)
 }
@@ -171,9 +185,8 @@ pub struct Sight {
 pub enum Page {
     /// What the listener played last, and most.
     Home
-    /// What plays and what comes next.
-    Now
     Search
+    Settings
     List { list: core.music.Collection }
 }
 
@@ -187,6 +200,10 @@ pub struct State {
     pub key: str = ""
     /// Whether [[key]] was turned down.
     pub key_refused: bool = false
+    /// Whether there is a key already, and the listener only wants another one.
+    pub changes_key: bool = false
+    pub settings: core.settings.Settings = core.settings.Settings {}
+    pub fade: Option<Fade> = .None
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
@@ -201,6 +218,10 @@ pub struct State {
     pub range: Range = .Month
     /// The pages before this one, the last one at the end.
     pub history: Vec<Page> = []
+    /// Whether the cover of the song that plays lies over the page. It is no page: whoever
+    /// closes it is back where they were.
+    pub shows_stage: bool = false
+    pub shows_queue: bool = false
     /// What the field for the search holds.
     pub query: str = ""
     /// What the last search was for. The field may hold more by now.
@@ -258,8 +279,8 @@ pub fn State.open(s: State) -> str { if s.page is .List { list } { list.uri.clon
 /// Whether the page is made of a few songs and cards, and not of one list.
 pub fn State.has_cards(s: State) -> bool {
     match s.page {
-        .Now => false
         .Home | .Search => true
+        .Settings => false
         .List { list } => list.kind() is .Artist
     }
 }
@@ -282,6 +303,15 @@ pub fn State.plays(s: State, uri: str) -> bool {
     s.run.is_on() && !elsewhere
 }
 
+/// The list that plays, as far as anything here knows its name.
+pub fn State.source(s: State) -> Option<core.music.Link> {
+    let uri = if s.plays(core.music.LIKED) { core.music.LIKED.clone() } else {
+        s.player.context.clone()
+    }
+    let c = find(s, uri)?
+    .Some(core.music.Link { uri, name: c.title })
+}
+
 /// A longer rest than this is cut into several.
 priv const CALM_MS: u64 = 60_000
 
@@ -296,6 +326,7 @@ pub fn State.rest_ms(s: State) -> Option<u64> {
     if s.confirm_by_ms is .Some(by) {
         rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
     }
+    if s.fade_rest() is .Some(ms) { rest = .Some(std.num.min(rest ?? 1000, ms)) }
     if s.search_by_ms is .Some(by) {
         rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
     }
@@ -312,7 +343,7 @@ pub fn State.is_sound(s: State) -> bool {
         .None => true
     }
     let songs_fit = s.load is .Ready || s.tracks.is_empty()
-    let still = s.sound is .Ready || !s.player.is_playing()
+    let still = s.sound is .Ready || !(s.player.is_playing() || s.shows_stage)
     let full = s.outbox.len() <= OUTBOX_MAX
     let short = s.history.len() <= HISTORY_MAX && s.known.len() <= KNOWN_MAX
     let few = s.pledges.len() <= PLEDGES_MAX

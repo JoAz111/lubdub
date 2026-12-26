@@ -42,7 +42,14 @@ test "every page is laid out well and can be read, in every size" {
     settle(mut s, mut stage)
     assert s.page is .List { list } && list.kind() is .Album && s.albums.len() > 0
     all.append_move(flaws(s.clone(), "album"))
-    core.state.update(mut s, .ShowNow)
+    core.state.update(mut s, .ShowSettings)
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "settings"))
+    core.state.update(mut s, .Back)
+    settle(mut s, mut stage)
+    core.state.update(mut s, .ToggleQueue)
+    all.append_move(flaws(s.clone(), "queue"))
+    core.state.update(mut s, .ToggleStage)
     settle(mut s, mut stage)
     all.append_move(flaws(s.clone(), "now"))
     for spot in [core.state.Spot.Playing, .Upcoming { at: 1 }] {

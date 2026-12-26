@@ -8,10 +8,8 @@ pub enum Spot {
     Row { at: u64 }
     /// A song that comes next.
     Upcoming { at: u64 }
-    /// The song in the bar.
+    /// The song that plays. Its heart is in the bar and in the queue, its menu only in the queue.
     Playing
-    /// The same song, on its own page.
-    Stage
     /// The list that is open.
     Head
 }
@@ -41,7 +39,7 @@ pub fn State.thing(s: State, spot: Spot) -> Option<core.music.Thing> {
     match spot {
         .Row { at } => .Some(.Song(s.tracks.get_cloned(at)?))
         .Upcoming { at } => .Some(.Song(s.upcoming.get_cloned(at)?))
-        .Playing | .Stage => .Some(.Song(s.player.track.clone()?))
+        .Playing => .Some(.Song(s.player.track.clone()?))
         .Head => .Some(.List(s.collection()?))
     }
 }
@@ -148,7 +146,7 @@ priv fn check_menu(mut s: State) {
     let .Some(m) = s.menu else { return }
     let moves = match m.spot {
         .Row { .. } | .Upcoming { .. } => true
-        .Playing | .Stage | .Head => false
+        .Playing | .Head => false
     }
     if !moves { return }
     let there = if s.thing(m.spot) is .Some(t) { t.uri() } else { "" }

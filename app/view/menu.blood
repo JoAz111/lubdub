@@ -14,12 +14,11 @@ priv const BACK: [(ui.KeyIn, ui.Mods); 2] = [(.Up, ui.Mods {}), (.Tab, ui.Mods {
 /// The button that the open menu belongs to.
 priv fn menu_button(s: core.state.State, spot: core.state.Spot) -> ui.Id {
     let root = ui.key("window").child("root")
-    let page = root.child("top").child("page")
+    let queue = root.child("top").child("queue").child("rows")
     let place = match spot {
         .Row { at } => rows_id(s).index(at).child("row")
-        .Upcoming { at } => page.child("now").child("next").child("rows").index(at).child("row")
-        .Playing => root.child("bar").child("in").child("song")
-        .Stage => page.child("now").child("song").child("caption").child("under")
+        .Upcoming { at } => queue.index(at).child("end").child("over")
+        .Playing => queue.child("now").child("end").child("over")
         .Head => rows_id(s).child("hero").child("words").child("go")
     }
     place.child("tools").child("more")
@@ -32,7 +31,7 @@ pub fn menu_place(s: core.state.State, scene: ui.Scene<core.state.Msg>)
 {
     let spot = s.menu?.spot
     let r = scene.rect_of(menu_button(s, spot))?
-    let bottom = scene.vp().h - if spot is .Playing { 0.0 } else { app.look.BAR_H }
+    let bottom = scene.vp().h - foot(s)
     let middle = r.y + r.h / 2.0
     if middle < 0.0 || middle > bottom { return .None }
     .Some(core.state.Place { x: r.x, top: r.y, bottom: r.y + r.h })
@@ -107,7 +106,7 @@ priv fn menu(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 bg: .Some(app.look.color(app.look.RAISED)),
                 border_w: 1.0,
                 border: .Some(app.look.color(app.look.INK).with_alpha(0.08)),
-                radius: 10.0,
+                radius: app.look.RADIUS,
                 pad: ui.Insets.all(MENU_PAD),
                 shadow_blur: 24.0,
                 shadow_dy: 8.0,
@@ -124,16 +123,16 @@ priv fn menu(s: core.state.State, mut v: ui.View<core.state.Msg>) {
 
 /// Line `i` of `count`.
 priv fn menu_line(mut v: ui.View<core.state.Msg>, i: u64, count: u64, name: str) {
-    let face = font(13.0)
+    let face = font(app.look.BODY)
     let paper = app.look.color(app.look.INK)
     let st = v.style(ui.Style {
         font: face,
         color: .Some(paper),
-        radius: 6.0,
+        radius: app.look.RADIUS_SMALL,
         pad: ui.Insets.xy(10.0, 7.0),
         bg: .Some(ui.Color.clear()),
-        hover_bg: .Some(paper.with_alpha(0.1)),
-        pressed_bg: .Some(paper.with_alpha(0.16)),
+        hover_bg: .Some(paper.with_alpha(app.look.PRESSED)),
+        pressed_bg: .Some(paper.with_alpha(2.0 * app.look.PRESSED)),
     })
     let shown = fit(mut v, name, MENU_W - 2.0 * (MENU_PAD + 10.0) - 2.0, face)
     v.button_box("line$i", shown, .Fill, .Fixed(MENU_ROW), st, .Pick { at: i })

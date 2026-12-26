@@ -41,6 +41,17 @@ pub fn Shelf.keep_client_id(s: Shelf, id: core.account.ClientId)
     s.write("client-id", id.text())
 }
 
+pub fn Shelf.settings(s: Shelf) -> core.settings.Settings needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return core.settings.Settings {} }
+    read<core.settings.Settings>("$at/settings.json") ?? core.settings.Settings {}
+}
+
+pub fn Shelf.keep_settings(s: Shelf, settings: core.settings.Settings)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write("settings.json", std.json.encode(settings))
+}
+
 pub fn Shelf.library(s: Shelf) -> Vec<core.music.Collection> needs { std.sys.Fs } {
     let .Some(at) = s.at else { return [] }
     read<Vec<core.music.Collection>>("$at/lists/library.json") ?? []

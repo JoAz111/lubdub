@@ -4,21 +4,18 @@ namespace app.view
 
 /// The field for the search, for a shortcut that goes there.
 pub fn search_id() -> ui.Id {
-    ui.key("window").child("root").child("top").child("side").child("find").child("text")
+    ui.key("window").child("root").child("top").child("page").child("search").child("find")
+        .child("text")
 }
 
-priv fn search_field(s: core.state.State, mut v: ui.View<core.state.Msg>) {
-    v.row("find", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
-        let ink = if s.query.is_empty() { app.look.MUTED } else { app.look.INK }
-        let style = v.style(ui.Style {
-            font: ui.Font.sized(13.0, app.look.TEXT),
-            radius: 8.0,
-            pad: ui.Insets.xy(10.0, 7.0),
-            color: .Some(app.look.color(ink)),
-            caret_ink: .Some(app.look.color(app.look.INK)),
-            bg: .Some(app.look.color(app.look.RAISED)),
-        })
-        v.field("text", "Search", s.query, ui.FieldSpec { h: .Fixed(32.0), style }) {
+/// Above the page and never scrolled away.
+priv fn search_field(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let pad = ui.Insets { left: app.look.GAP, top: app.look.GAP, right: app.look.GAP, bottom: 0.0 }
+    v.row("find", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+        let style = field_style(mut v, s.query.is_empty(), false)
+        let w = ui.Sizing.Fixed { pt: std.num.min(width, 420.0) }
+        let hint = "Songs, albums, artists and playlists"
+        v.field("text", hint, s.query, ui.FieldSpec { w, h: .Fixed(40.0), style }) {
             move text => .SearchText { text }
         }
         v.on_key(.Enter, ui.Mods {}, .Search)
@@ -30,10 +27,16 @@ priv fn search_field(s: core.state.State, mut v: ui.View<core.state.Msg>) {
 priv const FIRST_SONGS: u64 = 5
 priv const CARD: f32 = 150.0
 priv const CARD_GAP: f32 = 20.0
+priv const HEADING_H: f32 = 44.0
 
+/// A line above a part of the page, with some room before it.
 priv fn heading(mut v: ui.View<core.state.Msg>, key: str, text: str, width: f32) {
-    v.row(key, ui.Box { h: .Fixed(52.0), align: .End, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-        line(mut v, "t", text, width, font(18.0, app.look.SEMIBOLD), app.look.INK)
+    let pad = ui.Insets { left: 0.0, top: app.look.GAP, right: 0.0, bottom: 0.0 }
+    v.row(
+        key,
+        ui.Box { h: .Fixed(HEADING_H + app.look.GAP), align: .Center, pad },
+    ) { mut v =>
+        line(mut v, "t", text, width, font(app.look.HEADING, app.look.SEMIBOLD), app.look.INK)
     }
 }
 
@@ -45,20 +48,21 @@ priv fn card(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD + 50.0), gap: 4.0 }) { mut v =>
+    v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD + 50.0), gap: 2.0 }) { mut v =>
         v.on_click(.Open { uri: c.uri.clone() })
         if c.uri == core.music.LIKED { heart(mut v, CARD, app.look.RADIUS) } else {
             cover(mut v, s, "art", c.art, "", CARD, app.look.RADIUS, mut places)
         }
-        v.spacer("gap", .Fill, .Fixed(2.0))
-        line(mut v, "title", c.title, CARD, font(13.0, app.look.MEDIUM), app.look.INK)
+        v.spacer("gap", .Fill, .Fixed(app.look.TIGHT))
+        line(mut v, "title", c.title, CARD, font(app.look.BODY, app.look.MEDIUM), app.look.INK)
         // On their own page, everyone knows who made it.
-        if s.page is .List { .. } { line(mut v, "year", c.year, CARD, font(12.0), app.look.MUTED) }
-        else { links(mut v, "by", c.by, CARD, font(12.0), app.look.MUTED) }
+        let small = font(app.look.SMALL)
+        if s.page is .List { .. } { line(mut v, "year", c.year, CARD, small, app.look.MUTED) }
+        else { links(mut v, "by", c.by, CARD, small, app.look.MUTED) }
     }
 }
 
-/// `all` side by side, or only those of one group, on at most `rows` lines.
+/// Those of `all` that are of one group, below a line that says so.
 priv fn cards(
     s: core.state.State,
     title: str,
@@ -69,15 +73,31 @@ priv fn cards(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    let picks = [i for i in 0..all.len() if group.is_none() || group == .Some(all[i].group)]
-    if picks.is_empty() { return }
+    let some = [c.clone() for c in all if group.is_none() || group == .Some(c.group)]
+    if some.is_empty() { return }
+    heading(mut v, "$title-head", title, width)
+    card_lines(s, title, some, rows, width, mut v, mut places)
+}
+
+/// `all` side by side, on at most `rows` lines that reach from edge to edge.
+priv fn card_lines(
+    s: core.state.State,
+    key: str,
+    all: Vec<core.music.Collection>,
+    rows: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     let across = std.num.max(((width + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
-    v.col(title, ui.Box { w: .Fixed(width), h: .Hug, gap: 16.0 }) { mut v =>
-        heading(mut v, "head", title, width)
-        for row in 0..std.num.min((picks.len() + across - 1) / across, rows) {
-            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: CARD_GAP }) { mut v =>
-                for i in row * across..std.num.min((row + 1) * across, picks.len()) {
-                    card(s, all[picks[i]], i, mut v, mut places)
+    let gap = if across == 1 { CARD_GAP } else {
+        (width - across.to_f32() * CARD) / (across - 1).to_f32()
+    }
+    v.col(key, ui.Box { w: .Fixed(width), h: .Hug, gap: app.look.WIDE }) { mut v =>
+        for row in 0..std.num.min((all.len() + across - 1) / across, rows) {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+                for i in row * across..std.num.min((row + 1) * across, all.len()) {
+                    card(s, all[i], i, mut v, mut places)
                 }
             }
         }
@@ -124,9 +144,8 @@ priv fn found(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>, m
 }
 
 priv fn hint(s: core.state.State) -> Option<str> {
-    if s.query.trim().is_empty() {
-        return .Some("Type to find songs, albums, artists and playlists.")
-    }
+    // The field says what to do.
+    if s.query.trim().is_empty() { return .None }
     match s.load {
         .Waiting => .Some("Searching…")
         .Failed => .Some("The search did not work.")
@@ -144,13 +163,20 @@ priv fn search_page(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
-        if !(s.account is .SignedIn) {
-            let text = "Sign in first. The button is at the bottom left."
-            say(mut v, "sign-in", text, app.look.MUTED)
-            return
+    v.col("search", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        search_field(s, width, mut v)
+        let pad = ui.Insets { top: 0.0, ..page_pad() }
+        v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+            if !(s.account is .SignedIn) {
+                v.spacer("before", .Fill, .Fixed(app.look.GAP))
+                way_in(s, mut v)
+                return
+            }
+            found(s, width, mut v, mut places)
+            if hint(s) is .Some(text) {
+                v.spacer("before", .Fill, .Fixed(app.look.GAP))
+                say(mut v, "hint", text, app.look.MUTED)
+            }
         }
-        found(s, width, mut v, mut places)
-        if hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
     }
 }

@@ -1,0 +1,140 @@
+/// The page with the few things that can be chosen.
+namespace app.view
+
+priv const SETTINGS_W: f32 = 640.0
+priv const SETTING_H: f32 = 64.0
+
+/// One line: what it is, what it does, and on the right the way to change it.
+priv fn setting(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    name: str,
+    about: str,
+    width: f32,
+    right: f32,
+    end: (mut ui.View<core.state.Msg>) -> (),
+) {
+    let room = width - right - app.look.WIDE
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(SETTING_H), align: .Center }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(room + app.look.WIDE), gap: 2.0 }) { mut v =>
+            line(mut v, "name", name, room, font(app.look.BODY, app.look.MEDIUM), app.look.INK)
+            line(mut v, "about", about, room, font(app.look.SMALL), app.look.MUTED)
+        }
+        v.row("end", ui.Box { w: .Fixed(right), justify: .End, align: .Center }) { mut v =>
+            end(mut v)
+        }
+    }
+}
+
+/// A few words side by side, of which one is chosen.
+priv fn choices(
+    mut v: ui.View<core.state.Msg>,
+    all: [(str, bool, core.settings.Choice)],
+) {
+    let ground = v.style(ui.Style {
+        bg: .Some(app.look.color(app.look.SIDEBAR)),
+        radius: app.look.RADIUS,
+        border_w: 1.0,
+        border: .Some(app.look.color(app.look.LINE)),
+        pad: ui.Insets.all(3.0),
+    })
+    v.row("choices", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: ground }) { mut v =>
+        for (name, on, choice) in all {
+            let paper = app.look.color(app.look.INK)
+            let clear = ui.Color.clear()
+            let raised = app.look.color(app.look.CHIP)
+            let st = v.style(ui.Style {
+                font: font(app.look.SMALL, app.look.MEDIUM),
+                color: .Some(app.look.color(if on { app.look.INK } else { app.look.MUTED })),
+                hover_color: .Some(paper),
+                bg: .Some(if on { raised } else { clear }),
+                hover_bg: .Some(if on { raised } else { paper.with_alpha(app.look.HOVER) }),
+                pressed_bg: .Some(paper.with_alpha(app.look.PRESSED)),
+                radius: 6.0,
+                pad: ui.Insets.xy(app.look.APART, 5.0),
+            })
+            v.button_styled(name, name, st, .Choose { choice })
+        }
+    }
+}
+
+/// The parts of the page stand apart, and each has a name.
+priv fn settings_part(mut v: ui.View<core.state.Msg>, name: str, width: f32) {
+    let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
+    v.spacer("$name-before", .Fill, .Fixed(app.look.WIDE))
+    v.rect("$name-rule", ui.Box { w: .Fixed(width), h: .Fixed(1.0), style: rule })
+    v.spacer("$name-after", .Fill, .Fixed(app.look.WIDE))
+    line(mut v, name, name, width, font(app.look.BODY, app.look.SEMIBOLD), app.look.MUTED)
+}
+
+priv fn account_settings(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let (about, label) = match s.account {
+        .SignedIn => ("You are signed in.", "Sign out")
+        .Browser => ("Go on in your browser.", "Cancel")
+        .Unknown | .NeedsId | .SignedOut => ("Needed for your library and the search.", "Sign in")
+    }
+    setting(mut v, "account", "Spotify account", about, width, 140.0) { mut v =>
+        let msg: core.state.AccountMsg = match s.account {
+            .SignedIn => .SignOut
+            .Browser => .StopSignIn
+            .Unknown | .NeedsId | .SignedOut => .SignIn
+        }
+        word_button(mut v, "go", label, false, .Account(msg))
+    }
+    setting(mut v, "id", "Client ID", "Your own Spotify app, which reads your library.", width,
+        140.0) { mut v => word_button(mut v, "go", "Replace", false, .Account(.ChangeId)) }
+    setting(mut v, "key", "Soloist key", "Lets Spotify's player make the sound.", width, 140.0) {
+        mut v => word_button(mut v, "go", "Replace", false, .ChangeKey)
+    }
+}
+
+priv fn sound_settings(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let c = s.settings
+    setting(mut v, "fade", "Fade", "Softens the sound when you pause and go on.", width, 280.0) {
+        mut v => choices(mut v, [
+            ("Off", !c.fade, .Fade { on: false }), ("On", c.fade, .Fade { on: true }),
+        ])
+    }
+    let about = "All songs about equally loud. Changing it stops the music."
+    setting(mut v, "loudness", "Even out the volume", about, width, 280.0) { mut v =>
+        let all: [(str, core.settings.Loudness); 4] = [
+            ("Off", .Off), ("Quiet", .Quiet), ("Normal", .Normal), ("Loud", .Loud),
+        ]
+        choices(mut v, [(name.clone(), c.loudness == to, .Loudness { to }) for (name, to) in all])
+    }
+    let about = "Saved songs start faster. Changing it stops the music."
+    setting(mut v, "store", "Space for music", about, width, 280.0) { mut v =>
+        let all: [(str, core.settings.Store); 3] = [
+            ("1 GB", .Small), ("5 GB", .Medium), ("20 GB", .Large),
+        ]
+        choices(mut v, [(name.clone(), c.store == to, .Store { to }) for (name, to) in all])
+    }
+}
+
+priv fn settings_page(s: core.state.State, inner: f32, mut v: ui.View<core.state.Msg>) {
+    let width = std.num.min(inner, SETTINGS_W)
+    v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
+        line(mut v, "title", "Settings", width, font(app.look.TITLE, app.look.BOLD), app.look.INK)
+        v.spacer("gap", .Fill, .Fixed(app.look.WIDE))
+        line(mut v, "Account", "Account", width, font(app.look.BODY, app.look.SEMIBOLD),
+            app.look.MUTED)
+        account_settings(s, width, mut v)
+        settings_part(mut v, "Sound", width)
+        sound_settings(s, width, mut v)
+        if app.platform.can_hide() {
+            settings_part(mut v, "Window", width)
+            let about = "For the red button and ⌘W. ⌘Q always quits."
+            setting(mut v, "stay", "Close the window", about, width, 280.0) { mut v =>
+                choices(mut v, [
+                    ("Keep playing", s.settings.stays, .Stay { on: true }),
+                    ("Quit", !s.settings.stays, .Stay { on: false }),
+                ])
+            }
+        }
+        settings_part(mut v, "About", width)
+        let about = "Free and open source. Not made by Spotify."
+        setting(mut v, "about", "Lubdub ${app.VERSION}", about, width, 180.0) { mut v =>
+            word_button(mut v, "go", "Open on GitHub", false, .OpenSource)
+        }
+    }
+}

@@ -77,7 +77,9 @@ blood run --release app.main -- --demo
 | ⌘ ↑ and ⌘ ↓ | Louder or quieter |
 | ⌘ F or ⌘ K | Search |
 | ⌘ [ | Back |
-| ⌘ W, or the red button | Hide Lubdub on a Mac. The music goes on |
+| ⌘ , | Settings |
+| Escape | Close the large cover or a menu |
+| ⌘ W, or the red button | Hide Lubdub on a Mac. The music goes on, unless the settings say otherwise |
 
 ## Your data
 

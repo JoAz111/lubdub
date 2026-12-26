@@ -1,0 +1,230 @@
+/// The player at the foot of the window: the song, the buttons, and the sound. Above it, what went
+/// wrong last.
+namespace app.view
+
+priv const NOTICE_H: f32 = 48.0
+
+/// How much of the window the player takes, with what is above it.
+priv fn foot(s: core.state.State) -> f32 {
+    app.look.BAR_H + if has_notice(s) { NOTICE_H } else { 0.0 }
+}
+
+/// The first page says by itself what it needs.
+priv fn has_notice(s: core.state.State) -> bool {
+    s.trouble.is_some() && (s.shows_stage || !(s.page is .Home && is_forbidden(s)))
+}
+
+/// What went wrong last, on every page.
+priv fn notice(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    if !has_notice(s) { return }
+    let .Some(why) = s.trouble else { return }
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
+    let pad = ui.Insets.xy(app.look.GAP, 0.0)
+    v.row("notice", ui.Box {
+        w: .Fill, h: .Fixed(NOTICE_H), style: ground, align: .Center, gap: app.look.WIDE, pad,
+    }) { mut v =>
+        v.row("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let room = v.vp().w - 2.0 * app.look.GAP - 120.0
+            line(mut v, "why", why.advice(), room, font(app.look.BODY), app.look.WRONG)
+        }
+        if why is .Permission { word_button(mut v, "allow", "Allow", true, .Account(.SignIn)) }
+    }
+}
+
+/// What Spotify sends right now. Little is lost without it, so it shows only under the pointer.
+priv fn quality(p: core.player.Player, mut v: ui.View<core.state.Msg>) {
+    if p.track.is_none() { return }
+    let .Some(name) = p.quality.name() else { return }
+    let st = v.style(ui.Style {
+        font: font(app.look.SMALL),
+        color: .Some(app.look.color(app.look.MUTED)),
+        opacity: 0.0,
+        hover_opacity: .Some(1.0),
+        inherit_hover: true,
+    })
+    v.text("quality", name, st)
+}
+
+/// The frame that shows around the cover under the pointer. Nothing may lie on the cover itself.
+priv const FRAME: f32 = 4.0
+priv const BAR_ART: f32 = 54.0
+
+priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
+    let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
+    let wing: f32 = if v.vp().w > 1000.0 { 300.0 } else { 252.0 }
+    let middle = v.vp().w - 2.0 * (wing + app.look.WIDE)
+    v.stack("bar", ui.Box { w: .Fill, h: .Fixed(app.look.BAR_H), style: ground }) { mut v =>
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
+        v.row(
+            "in",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(app.look.WIDE, 0.0) },
+        ) { mut v =>
+            playing_song(s, wing, mut v, mut places)
+            v.col(
+                "middle",
+                ui.Box { w: .Fixed(middle), align: .Center, gap: app.look.TIGHT },
+            ) { mut v =>
+                controls(s, mut v)
+                seek(s, std.num.min(middle, 620.0), mut v)
+            }
+            sound(s, wing, mut v)
+        }
+    }
+}
+
+priv fn playing_song(
+    s: core.state.State,
+    wing: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    v.row("song", ui.Box { w: .Fixed(wing), align: .Center, gap: app.look.NEAR }) { mut v =>
+        let .Some(t) = s.player.track else { return }
+        let box = BAR_ART + 2.0 * FRAME
+        let paper = app.look.color(app.look.INK)
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0),
+            radius: app.look.RADIUS,
+            focus_for: v.scope_id().child("stage").child("hit"),
+            bg: .Some(paper.with_alpha(0.0)),
+            hover_bg: .Some(paper.with_alpha(3.0 * app.look.PRESSED)),
+            pressed_bg: .Some(paper.with_alpha(4.0 * app.look.PRESSED)),
+        })
+        v.stack("stage", ui.Box { w: .Fixed(box), h: .Fixed(box) }) { mut v =>
+            let label = if s.shows_stage { LEAVE } else { "Show the cover large" }
+            v.button_box("hit", label, .Fill, .Fill, hit, .ToggleStage)
+            v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                cover(mut v, s, "art", t.art, "", BAR_ART, app.look.RADIUS_SMALL, mut places)
+            }
+        }
+        let known = s.keeps(t.uri).is_some()
+        let most = wing - box - app.look.NEAR - if known { TOOL + app.look.NEAR } else { 0.0 }
+        // As wide as the names, so that the heart stands beside them.
+        let title_f = font(app.look.BODY, app.look.MEDIUM)
+        let by = core.music.names(t.artists)
+        let need = std.num.max(
+            v.measure_text(t.title, title_f),
+            v.measure_text(by, font(app.look.SMALL)) + 4.0 * LINK_GAP,
+        )
+        let names_w = std.num.min(need + 1.0, most)
+        v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
+            // As everywhere, the song leads to its album.
+            let title = core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }
+            links(mut v, "title", [title], names_w, title_f, app.look.INK)
+            links(mut v, "by", t.artists, names_w, font(app.look.SMALL), app.look.MUTED)
+        }
+        if known {
+            v.stack("heart", ui.Box { w: .Fixed(TOOL), h: .Fixed(TOOL) }) { mut v =>
+                heart_button(mut v, s, .Playing, t.uri, t.title)
+            }
+        }
+    }
+}
+
+priv fn sound(s: core.state.State, wing: f32, mut v: ui.View<core.state.Msg>) {
+    let p = s.player
+    v.row(
+        "sound",
+        ui.Box { w: .Fixed(wing), align: .Center, justify: .End, gap: app.look.NEAR },
+    ) { mut v =>
+        quality(p, mut v)
+        let (label, rgb) = if s.shows_queue { ("Hide the queue", app.look.INK) } else {
+            ("Show the queue", app.look.MUTED)
+        }
+        if s.sound is .Ready {
+            symbol(mut v, "queue", "list.bullet", label, 32.0, 14.0, rgb, .ToggleQueue)
+        }
+        v.system_symbol(
+            "icon",
+            if p.volume == 0 { "speaker.slash.fill" } else { "speaker.wave.2.fill" },
+            22.0,
+            12.0,
+            0,
+            .Color { color: app.look.color(app.look.MUTED) },
+        )
+        slider(
+            mut v,
+            "volume",
+            "Volume",
+            "${p.volume}%",
+            p.volume.to_f32() / 100.0,
+            96.0,
+            .Volume { percent: core.player.percent(p.volume.saturating_sub(5)) },
+            .Volume { percent: core.player.percent(p.volume + 5) },
+            { r => .Volume { percent: core.player.percent((r * 100.0 + 0.5).to_u64()) } },
+            .None,
+            .None,
+        )
+    }
+}
+
+priv fn controls(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let p = s.player
+    let on = p.is_playing()
+    let ready = s.sound is .Ready
+    let loaded = ready && p.track.is_some()
+    v.row("keys", ui.Box { w: .Hug, align: .Center, gap: app.look.NEAR }) { mut v =>
+        let label = if p.shuffle { "Turn shuffle off" } else { "Turn shuffle on" }
+        let rgb = if p.shuffle { app.look.INK } else { app.look.FAINT }
+        control(mut v, "shuffle", "shuffle", label, 13.0, rgb, ready, .Shuffle)
+        control(mut v, "prev", "backward.end.fill", "Previous song", 15.0, app.look.INK, loaded,
+            .Previous)
+        // Without a song it takes over from another device, so it is always there.
+        play_button(mut v, "play", on, if on { "Pause" } else { "Play" }, 36.0, .Toggle)
+        control(mut v, "next", "forward.end.fill", "Next song", 15.0, app.look.INK, loaded, .Next)
+        let (icon, label) = match p.repeat {
+            .Off => ("repeat", "Repeat all")
+            .All => ("repeat", "Repeat this song")
+            .One => ("repeat.1", "Turn repeat off")
+        }
+        let rgb = if p.repeat is .Off { app.look.FAINT } else { app.look.INK }
+        control(mut v, "repeat", icon, label, 13.0, rgb, ready, .Repeat)
+    }
+}
+
+/// A button of the player, or only its faint symbol while it could do nothing.
+priv fn control(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    icon: str,
+    label: str,
+    size: f32,
+    rgb: u32,
+    works: bool,
+    move msg: core.state.Msg,
+) {
+    if works {
+        symbol(mut v, key, icon, label, 32.0, size, rgb, move msg)
+        return
+    }
+    v.stack(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+        mark(mut v, icon, 24.0, size, app.look.OFF)
+    }
+}
+
+priv fn seek(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let (at, length) = (s.position(), s.player.length_ms())
+    let quiet = app.look.color(app.look.MUTED)
+    let before = v.style(ui.Style {
+        font: ui.Font.aligned(app.look.SMALL, app.look.TEXT, .Right), color: .Some(quiet) })
+    let after = v.style(ui.Style { font: font(app.look.SMALL), color: .Some(quiet) })
+    v.row("seek", ui.Box { w: .Fixed(width), align: .Center, gap: app.look.NEAR }) { mut v =>
+        v.text_box("at", core.music.clock(at), .Fixed(48.0), .Hug, before)
+        slider(
+            mut v,
+            "bar",
+            "Position",
+            core.music.clock(at),
+            if length == 0 { 0.0 } else { at.to_f32() / length.to_f32() },
+            width - 2.0 * (48.0 + app.look.NEAR),
+            .Scrub { ms: at.saturating_sub(5_000) },
+            .Scrub { ms: at.saturating_add(5_000) },
+            { r => .Scrub { ms: (r * length.to_f32()).to_u64() } },
+            .Some(.Drop),
+            .Some(.CancelScrub),
+        )
+        v.text_box("end", core.music.clock(length), .Fixed(48.0), .Hug, after)
+    }
+}

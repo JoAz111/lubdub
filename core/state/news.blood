@@ -16,14 +16,19 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
             s.player.active = active
             set_sound(mut s, if logged_in { .Ready } else { .Unpaired })
         }
-        .State(p) => s.player = p
+        .State(p) => {
+            // While the sound fades, Soloist tells of volumes that nobody chose.
+            let volume = if s.fade.is_some() { s.player.volume } else { p.volume }
+            s.player = p
+            s.player.volume = volume
+        }
         .Track(t) => s.player.track = t
         .Status(status) => {
             if !(status is .Playing) { s.player.hold(s.now_ms, 0.0) }
             s.player.status = status
         }
         .Position(a) => s.player.anchor = a
-        .Volume { percent } => s.player.volume = percent
+        .Volume { percent } => if s.fade.is_none() { s.player.volume = percent }
         .Options { shuffle, repeat } => {
             s.player.shuffle = shuffle
             s.player.repeat = repeat
@@ -39,6 +44,11 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         // would go on forever.
         .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
         .Sent { .. } | .Unknown { .. } => {}
+    }
+    // It was told to pause, and only the end of the sound is still to come.
+    if s.fade is .Some(f) && f.out && !f.paused && s.player.is_playing() {
+        s.player.hold(s.now_ms, 0.0)
+        s.player.status = .Paused
     }
     if news {
         let begun = s.run.begun
@@ -87,6 +97,10 @@ pub fn receive(mut s: State, move news: News) {
             s.albums = albums
         }
         .Sound(sound) => set_sound(mut s, sound)
+        .Settings(settings) => {
+            s.settings = settings
+            send(mut s, .Stay { on: settings.stays })
+        }
         .Key(key) => obey(mut s, key)
         // Songs that are already here stay.
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }

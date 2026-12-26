@@ -6,11 +6,11 @@ priv fn toggle(mut s: State) {
     if s.player.is_playing() {
         s.player.hold(s.now_ms, 0.0)
         s.player.status = .Paused
-        press(mut s, .Pause)
+        if s.fades() { begin_fade(mut s, true) } else { press(mut s, .Pause) }
     } else if s.player.track.is_some() {
         s.player.hold(s.now_ms, 1.0)
         s.player.status = .Playing
-        press(mut s, .Resume)
+        if s.fades() { begin_fade(mut s, false) } else { press(mut s, .Resume) }
     } else {
         // Nothing is loaded: take over from the account's other devices, and go on from there.
         press(mut s, .Activate)
@@ -29,6 +29,8 @@ priv fn set_sound(mut s: State, sound: core.sound.Sound) {
         return
     }
     s.confirm_by_ms = .None
+    // The page says what is wrong, so it has to be seen.
+    s.shows_stage = false
     if s.player.is_playing() {
         s.player.hold(s.now_ms, 0.0)
         s.player.status = .Paused
@@ -78,6 +80,7 @@ priv fn save_key(mut s: State) {
         return
     }
     s.key = ""
+    s.changes_key = false
     set_sound(mut s, .Installing)
     send(mut s, .SaveKey { key })
 }
@@ -124,6 +127,8 @@ priv fn set_account(mut s: State, account: core.account.Account) {
 }
 
 priv fn update_account(mut s: State, move msg: AccountMsg) {
+    // The page asks for the client ID, or says to go on in the browser.
+    if msg is .SignIn | .ChangeId { s.shows_stage = false }
     match move msg {
         .SignIn => match s.account {
             .NeedsId => s.asks_id = true
@@ -153,16 +158,30 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
     }
 }
 
+/// Time passed: whatever was to happen by now happens.
+priv fn tick(mut s: State) {
+    if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
+        s.confirm_by_ms = .None
+        send(mut s, .Soloist(.GetState))
+    }
+    go_on_fading(mut s)
+    if s.search_by_ms is .Some(by) && s.now_ms >= by { search(mut s) }
+}
+
+priv fn set_volume(mut s: State, percent: core.player.Percent) {
+    if percent == s.player.volume { return }
+    s.player.volume = percent
+    // The hand of the listener wins.
+    if s.fade is .Some(f) && !f.out { s.fade = .None }
+    // A drag sends many. Only the last one that has not left yet counts.
+    s.outbox.retain { e => !(e is .Soloist(.Volume { .. })) }
+    press(mut s, .Volume { percent })
+}
+
 /// Shows the change at once. Soloist's next event confirms or corrects it.
 pub fn update(mut s: State, move msg: Msg) {
     match move msg {
-        .Tick => {
-            if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
-                s.confirm_by_ms = .None
-                send(mut s, .Soloist(.GetState))
-            }
-            if s.search_by_ms is .Some(by) && s.now_ms >= by { search(mut s) }
-        }
+        .Tick => tick(mut s)
         .Open { uri } => if find(s, uri) is .Some(list) { open(mut s, list) }
         .PlayRow { at } => play_row(mut s, at)
         .Heart { spot } => turn_heart(mut s, spot)
@@ -179,13 +198,7 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .Drop => drop(mut s)
         .CancelScrub => s.scrub = .None
-        .Volume { percent } => {
-            if percent == s.player.volume { return }
-            s.player.volume = percent
-            // A drag sends many. Only the last one that has not left yet counts.
-            s.outbox.retain { e => !(e is .Soloist(.Volume { .. })) }
-            press(mut s, .Volume { percent })
-        }
+        .Volume { percent } => set_volume(mut s, percent)
         .Shuffle => {
             s.player.shuffle = !s.player.shuffle
             press(mut s, .Shuffle { on: s.player.shuffle })
@@ -199,17 +212,24 @@ pub fn update(mut s: State, move msg: Msg) {
             s.key_refused = false
         }
         .SaveKey => save_key(mut s)
-        .ChangeKey => set_sound(mut s, .NeedsKey)
+        .ChangeKey => {
+            s.changes_key = !(s.sound is .NeedsKey)
+            set_sound(mut s, .NeedsKey)
+        }
         .OpenKeyPage => send(mut s, .OpenPage { url: core.sound.KEY_PAGE.clone() })
         .Retry => {
+            s.changes_key = false
             set_sound(mut s, .Starting)
             send(mut s, .StartSound)
         }
-        .ShowNow => {
-            s.asks_id = false
-            if !(s.page is .Now) { turn_to(mut s, .Now) }
+        .ToggleStage => {
+            if s.sound is .Ready && s.player.track.is_some() { s.shows_stage = !s.shows_stage }
         }
+        .ToggleQueue => s.shows_queue = !s.shows_queue
         .ShowHome => show_home(mut s)
+        .ShowSettings => show_settings(mut s)
+        .Choose { choice } => choose(mut s, choice)
+        .OpenSource => send(mut s, .OpenPage { url: core.settings.SOURCE.clone() })
         .Since { range } => since(mut s, range)
         .Find => show_search(mut s)
         .SearchText { text } => set_query(mut s, text)

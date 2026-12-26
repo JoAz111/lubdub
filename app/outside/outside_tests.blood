@@ -1,6 +1,7 @@
 namespace app
 
 pub layer app.panel.Panel.Silent: app.panel.Panel {
+    fn stay(_on: bool) {}
     fn open(_window: u64) {}
     fn keys() -> Vec<core.player.Key> { [] }
     fn show(_shown: Option<core.player.Shown>) {}

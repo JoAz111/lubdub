@@ -1,0 +1,54 @@
+/// What the listener can choose. There is little of it on purpose.
+namespace core.settings
+
+pub const SOURCE: str = "https://github.com/JoAz111/lubdub"
+
+/// How loud songs become when Spotify evens them out.
+@derive(Copy, Eq, Show, std.Draw, std.Json)
+pub enum Loudness { Off, Quiet, Normal, Loud }
+
+/// How much of the music may stay on the disk.
+@derive(Copy, Eq, Show, std.Draw, std.Json)
+pub enum Store { Small, Medium, Large }
+
+pub fn Store.megabytes(s: Store) -> u64 {
+    match s { .Small => 1_024, .Medium => 5_120, .Large => 20_480 }
+}
+
+/// How Soloist calls it.
+pub fn Loudness.word(l: Loudness) -> str {
+    match l { .Off => "off", .Quiet => "quiet", .Normal => "normal", .Loud => "loud" }
+}
+
+@derive(Copy, Eq, Show, std.Draw, std.Json)
+pub struct Settings {
+    pub loudness: Loudness = .Normal
+    pub store: Store = .Small
+    /// Whether the sound fades when it pauses and when it goes on.
+    pub fade: bool = false
+    /// Whether the music goes on when the window closes.
+    pub stays: bool = true
+}
+
+/// One choice.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Choice {
+    Loudness { to: Loudness }
+    Store { to: Store }
+    Fade { on: bool }
+    Stay { on: bool }
+}
+
+pub fn Settings.with(s: Settings, c: Choice) -> Settings {
+    match c {
+        .Loudness { to } => Settings { loudness: to, ..s }
+        .Store { to } => Settings { store: to, ..s }
+        .Fade { on } => Settings { fade: on, ..s }
+        .Stay { on } => Settings { stays: on, ..s }
+    }
+}
+
+/// Whether Soloist has to start again before it does as `b` says. It hears of both only then.
+pub fn Settings.restarts(a: Settings, b: Settings) -> bool {
+    a.loudness != b.loudness || a.store != b.store
+}

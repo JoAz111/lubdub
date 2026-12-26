@@ -21,7 +21,6 @@ priv bundle Tools = {
 }
 /// What Soloist ends with 90 days after it was built.
 priv const EXPIRED: u8 = 10
-priv const CACHE_MB: u64 = 1_024
 priv const NS_PER_MS: u64 = 1_000_000
 
 /// So many ends in a row, and we stop trying.
@@ -39,6 +38,8 @@ pub enum Order {
     Start
     SaveKey { key: core.sound.Key }
     Say { command: core.soloist.Command }
+    /// Starts Soloist again, with these.
+    Tune { settings: core.settings.Settings }
 }
 
 /// Where the window leaves its orders. Linear through its fields, since threads share it.
@@ -194,6 +195,7 @@ priv fn obey(
     f: app.platform.Folders,
     mut poller: std.sys.Poller,
     order: Order,
+    settings: core.settings.Settings,
 ) -> Option<Order>
     needs { Tools }
     fails { Closing, core.sound.Fault }
@@ -213,7 +215,7 @@ priv fn obey(
     loop {
         tell_window(.Starting)
         let began = std.sys.Clock.now()
-        let (end, code) = play(d, f, mut poller)?
+        let (end, code) = play(d, f, mut poller, settings)?
         if end is .Told { order: later } { return .Some(later) }
         if code == .Some(EXPIRED) {
             if renewed { fail .Expired }
@@ -229,7 +231,12 @@ priv fn obey(
 }
 
 /// Runs Soloist once, from start to end. Gives back its exit code when it ended by itself.
-priv fn play(d: Desk, f: app.platform.Folders, mut poller: std.sys.Poller) -> (End, Option<u8>)
+priv fn play(
+    d: Desk,
+    f: app.platform.Folders,
+    mut poller: std.sys.Poller,
+    settings: core.settings.Settings,
+) -> (End, Option<u8>)
     needs { Tools }
     fails { Closing }
 {
@@ -238,7 +245,8 @@ priv fn play(d: Desk, f: app.platform.Folders, mut poller: std.sys.Poller) -> (E
     if has(port_file) { std.sys.Fs.remove(port_file) catch { e => note(e) } }
     let c = app.platform.guarded(program(f), [
         "--device-name", NAME.clone(), "--data-dir", "${f.data}/soloist",
-        "--cache-dir", f.cache.clone(), "--cache-size", "$CACHE_MB", "--ws", "127.0.0.1:0",
+        "--cache-dir", f.cache.clone(), "--cache-size", "${settings.store.megabytes()}",
+        "--volume-normalization", settings.loudness.word(), "--ws", "127.0.0.1:0",
     ])
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Null, stderr: .File { path: "${f.data}/soloist.log" },
@@ -345,6 +353,8 @@ pub fn run(folders: Option<app.platform.Folders>, d: Desk)
     let taken = d.poller.with { mut p => p.take() }
     let .Some(poller) = move taken else { return }
     let next: Option<Order> = .None
+    let settings = app.shelf.Shelf.new(folders).settings()
+    app.Mail.post(.News(.Settings(settings)))
     // Ends: when the window shuts the desk.
     loop {
         try {
@@ -352,8 +362,9 @@ pub fn run(folders: Option<app.platform.Folders>, d: Desk)
                 .Some(order) => order
                 .None => next_order(d, mut poller, .None)? ?? continue
             }
+            if order is .Tune { settings: new } { settings = new }
             let .Some(f) = folders else { fail core.sound.Fault.NoHome }
-            next = locked(d, f, mut poller, order)?
+            next = locked(d, f, mut poller, order, settings)?
         } catch {
             Closing {} => break
             why => tell_window(.Stopped { why })
@@ -368,6 +379,7 @@ priv fn locked(
     f: app.platform.Folders,
     mut poller: std.sys.Poller,
     order: Order,
+    settings: core.settings.Settings,
 ) -> Option<Order>
     needs { Tools }
     fails { Closing, core.sound.Fault }
@@ -379,5 +391,5 @@ priv fn locked(
     }
     let .Some(lock) = move held else { fail .Taken }
     defer std.sys.Fs.Lock.release(move lock)
-    obey(d, f, mut poller, order)?
+    obey(d, f, mut poller, order, settings)?
 }

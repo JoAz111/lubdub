@@ -1,6 +1,18 @@
 /// The parts every screen is made of. Some are adapted from Systol (see NOTICE.md).
 namespace app.view
 
+/// The ground of a row: clear, unless it is `chosen`, under the pointer or pressed.
+priv fn row_style(mut v: ui.View<core.state.Msg>, chosen: bool) -> ui.StyleId {
+    let paper = app.look.color(app.look.INK)
+    v.style(ui.Style {
+        radius: app.look.RADIUS,
+        bg: .Some(paper.with_alpha(if chosen { app.look.CHOSEN } else { 0.0 })),
+        hover_bg: .Some(paper.with_alpha(app.look.HOVER)),
+        pressed_bg: .Some(paper.with_alpha(app.look.PRESSED)),
+        inherit_hover: true,
+    })
+}
+
 priv fn font(size: f32, face: u8 = app.look.TEXT) -> ui.Font { ui.Font.sized(size, face) }
 
 priv fn ink(mut v: ui.View<core.state.Msg>, f: ui.Font, rgb: u32) -> ui.StyleId {
@@ -106,11 +118,11 @@ priv fn symbol(
     let c = app.look.color(app.look.INK)
     let hit = v.style(ui.Style {
         font: ui.Font.sized(0.0, 0),
-        radius: 8.0,
+        radius: app.look.RADIUS,
         focus_for: v.scope_id().child(key).child("hit"),
         bg: .Some(c.with_alpha(0.0)),
-        hover_bg: .Some(c.with_alpha(0.08)),
-        pressed_bg: .Some(c.with_alpha(0.16)),
+        hover_bg: .Some(c.with_alpha(app.look.PRESSED)),
+        pressed_bg: .Some(c.with_alpha(2.0 * app.look.PRESSED)),
     })
     v.stack(key, ui.Box { w: .Fixed(box), h: .Fixed(box) }) { mut v =>
         v.button_box("hit", label, .Fill, .Fill, hit, move msg)
@@ -133,11 +145,9 @@ priv fn play_button(
     playing: bool,
     label: str,
     side: f32,
-    ground: u32,
-    front: u32,
     move msg: core.state.Msg,
 ) {
-    let c = app.look.color(ground)
+    let c = app.look.color(app.look.INK)
     let hit = v.style(ui.Style {
         font: ui.Font.sized(0.0, 0),
         corners: .Circle,
@@ -150,7 +160,8 @@ priv fn play_button(
     })
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         v.button_box("hit", label, .Fill, .Fill, hit, move msg)
-        mark(mut v, if playing { "pause.fill" } else { "play.fill" }, side * 0.7, side * 0.4, front)
+        mark(mut v, if playing { "pause.fill" } else { "play.fill" }, side * 0.7, side * 0.4,
+            app.look.GROUND)
     }
 }
 
@@ -161,8 +172,8 @@ priv fn size_for(side: f32) -> core.music.Size {
     if side <= 200.0 { .Large } else { .Huge }
 }
 
-/// The heart and the button for the menu. Under a pointer only, unless the heart is full or `shy`
-/// is false.
+/// The heart and the button for the menu. When `shy`, they show under a pointer only, and so does
+/// an empty heart.
 priv fn tools(
     mut v: ui.View<core.state.Msg>,
     s: core.state.State,
@@ -179,25 +190,30 @@ priv fn tools(
     let side = ui.Sizing.Fixed { pt: TOOL }
     // In a list, the place of a missing heart stays empty, so that all rows line up.
     let place = if on.is_some() || shy { side } else { ui.Sizing.Fixed { pt: 0.0 } }
-    v.row("tools", ui.Box { w: .Fixed(TOOLS), h: side, align: .Center }) { mut v =>
+    v.row("tools", ui.Box { w: .Hug, h: side, align: .Center }) { mut v =>
         v.stack("heart", ui.Box { w: place, h: side, style: heart }) { mut v =>
-            let .Some(full) = on else { return }
-            symbol(
-                mut v,
-                "b",
-                if full { "heart.fill" } else { "heart" },
-                if full { "Remove $name from your library" } else { "Keep $name in your library" },
-                TOOL,
-                14.0,
-                if full { app.look.GREEN } else { app.look.INK },
-                .Heart { spot },
-            )
+            heart_button(mut v, s, spot, uri, name)
         }
         v.stack("more", ui.Box { w: side, h: side, style: more }) { mut v =>
             let label = "More for $name"
             symbol(mut v, "b", "ellipsis", label, TOOL, 14.0, app.look.INK, .Menu { spot })
         }
     }
+}
+
+/// Nothing at all while we do not know whether the listener keeps it.
+priv fn heart_button(
+    mut v: ui.View<core.state.Msg>,
+    s: core.state.State,
+    spot: core.state.Spot,
+    uri: str,
+    name: str,
+) {
+    let .Some(full) = s.keeps(uri) else { return }
+    let (icon, label, rgb) = if full {
+        ("heart.fill", "Remove $name from your library", app.look.GREEN)
+    } else { ("heart", "Keep $name in your library", app.look.INK) }
+    symbol(mut v, "b", icon, label, TOOL, 14.0, rgb, .Heart { spot })
 }
 
 priv const TOOL: f32 = 32.0

@@ -1,0 +1,95 @@
+/// The sound fades out before a pause and in after it. Soloist has nothing for that, so its volume
+/// goes down and up in small steps. The volume that the listener sees never moves.
+namespace core.state
+
+pub const FADE_MS: u64 = 300
+/// The volume comes back only when the last sound has left the speakers.
+priv const SILENT_MS: u64 = 500
+/// So long after the last step, Soloist may still tell of a volume on the way.
+priv const ECHO_MS: u64 = 1_000
+priv const FADE_STEP_MS: u64 = 25
+
+@derive(Copy, Eq, Show)
+pub struct Fade {
+    /// Whether it ends in silence.
+    out: bool
+    began_ms: u64
+    /// What Soloist was told last, in percent.
+    at: u64
+    /// Whether the pause was sent.
+    paused: bool = false
+    /// When the last step was sent. `.None` before that.
+    done_ms: Option<u64> = .None
+}
+
+/// Whether a pause or its end takes a while.
+pub fn State.fades(s: State) -> bool { s.settings.fade && s.player.volume > 0 }
+
+/// Where the volume is now.
+priv fn State.loudness(s: State) -> u64 {
+    if s.fade is .Some(f) && f.done_ms.is_none() { f.at } else { s.player.volume }
+}
+
+priv fn begin_fade(mut s: State, out: bool) {
+    let at = if out { s.loudness() } else if s.fade is .Some(f) && !f.paused { f.at } else { 0 }
+    s.fade = .Some(Fade { out, began_ms: s.now_ms, at })
+    if !out {
+        send(mut s, .Soloist(.Volume { percent: core.player.percent(at) }))
+        press(mut s, .Resume)
+    }
+}
+
+/// The next step, if it is time for one.
+priv fn go_on_fading(mut s: State) {
+    let .Some(f) = s.fade else { return }
+    if !(s.sound is .Ready) { return }
+    let gone = s.now_ms.saturating_sub(f.began_ms)
+    let full: u64 = s.player.volume
+    if f.done_ms is .Some(done) {
+        if s.now_ms >= done + ECHO_MS { s.fade = .None }
+        return
+    }
+    let part = std.num.min(gone, FADE_MS)
+    let at = if f.out { std.num.min(f.at, full * (FADE_MS - part) / FADE_MS) } else {
+        std.num.max(f.at, full * part / FADE_MS)
+    }
+    if gone >= FADE_MS {
+        if f.out && !f.paused {
+            press(mut s, .Pause)
+            s.fade = .Some(Fade { paused: true, at: 0, ..f })
+            return
+        }
+        if f.out && gone < FADE_MS + SILENT_MS { return }
+        end_fade(mut s)
+        return
+    }
+    if at == f.at { return }
+    send(mut s, .Soloist(.Volume { percent: core.player.percent(at) }))
+    s.fade = .Some(Fade { at, ..f })
+}
+
+/// Gives Soloist the volume that the listener chose.
+priv fn end_fade(mut s: State) {
+    let .Some(f) = s.fade else { return }
+    if f.done_ms.is_some() { return }
+    send(mut s, .Soloist(.Volume { percent: s.player.volume }))
+    s.fade = .Some(Fade { done_ms: .Some(s.now_ms), ..f })
+}
+
+/// Before the window goes. Otherwise, a pause in the last moment would leave the volume at nothing.
+pub fn leave(mut s: State) {
+    if !(s.sound is .Ready) { return }
+    if s.fade is .Some(f) && f.out && !f.paused { send(mut s, .Soloist(.Pause)) }
+    end_fade(mut s)
+}
+
+/// When the next step is due, in milliseconds.
+pub fn State.fade_rest(s: State) -> Option<u64> {
+    let f = s.fade?
+    if !(s.sound is .Ready) { return .None }
+    if f.done_ms is .Some(done) { return .Some((done + ECHO_MS).saturating_sub(s.now_ms)) }
+    if f.paused {
+        return .Some((f.began_ms + FADE_MS + SILENT_MS).saturating_sub(s.now_ms))
+    }
+    .Some(FADE_STEP_MS)
+}

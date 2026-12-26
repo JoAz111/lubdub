@@ -284,6 +284,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
         .Keep { thing, on } => [.Kept { uri: thing.uri(), on }]
+        .KeepSettings { .. } | .Stay { .. } => []
+        .Tune { .. } => [.Sound(.Ready)]
         .Copy { .. } | .LoadCovers(_) | .OpenPage { .. } | .Show { .. } => []
     }
 }

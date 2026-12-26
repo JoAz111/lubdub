@@ -347,12 +347,12 @@ test "a song leads to its album and its artists, and the way back asks nobody" {
 
 test "the first page shows what it knows, and asks again only when that is old" {
     let s = State { account: .SignedIn, now_ms: 1_000 }
-    update(mut s, .ShowNow)
+    update(mut s, .Find)
     update(mut s, .ShowHome)
     assert s.outbox == [Effect.LoadHome { visit: 2, range: .Month }]
     receive(mut s, .Found { visit: 2, found: core.music.Found { tracks: [song("x")] } })
     s.outbox = []
-    update(mut s, .ShowNow)
+    update(mut s, .Find)
     update(mut s, .Back)
     assert s.tracks.len() == 1 && s.outbox.is_empty()
     update(mut s, .Since { range: .Year })
@@ -478,6 +478,42 @@ test "a menu in the queue or in a list closes when another song moves to its pla
     // A fresh copy of the list takes the place of a saved one.
     receive(mut s, .Tracks { visit: s.visit, offset: 0, tracks: [song("new")], more: false })
     assert s.menu.is_none()
+}
+
+test "the playing song lies over the page, and leaving it is no step back" {
+    let s = playing()
+    s.library = [list("one"), list("two")]
+    update(mut s, .Open { uri: "one" })
+    let (visit, steps) = (s.visit, s.history.len())
+    receive(mut s, .Tracks { visit, offset: 0, tracks: [song("x")], more: false })
+    s.outbox = []
+    for leave in [Msg.ToggleStage, .Back] {
+        update(mut s, .ToggleStage)
+        assert s.shows_stage
+        update(mut s, leave.clone())
+        assert !s.shows_stage && s.open() == "one" && s.tracks.len() == 1
+        assert s.visit == visit && s.history.len() == steps && s.outbox.is_empty()
+    }
+    // Every way to a page shows that page, also to the one below.
+    for way in [Msg.Open { uri: "one" }, .Open { uri: "two" }, .ShowHome, .ShowHome, .Find, .Find] {
+        update(mut s, .ToggleStage)
+        update(mut s, way.clone())
+        assert !s.shows_stage
+    }
+    // Without sound, the page says why.
+    update(mut s, .ToggleStage)
+    receive(mut s, .Sound(.Starting))
+    assert !s.shows_stage
+}
+
+test "the list that plays has a name, also when it is not in the library" {
+    let s = playing()
+    let rec = core.music.Link { uri: "spotify:album:rec", name: "Rec" }
+    s.player.track = .Some(core.music.Track { uri: "spotify:track:a", album: rec.clone() })
+    s.player.context = "spotify:album:rec"
+    assert s.source() == .Some(rec)
+    s.player.context = "spotify:playlist:unknown"
+    assert s.source().is_none()
 }
 
 test "a menu stays with its song, and leads to the album, the artists and a link" {

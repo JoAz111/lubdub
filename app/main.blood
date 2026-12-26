@@ -11,8 +11,12 @@ priv struct Options {
     find: Option<str>,
     @cli.Command(help: "Open this at the start, by its address, if the first page leads there")
     open: Option<str>,
-    @cli.Command(help: "Show the page of the song that plays at the start")
+    @cli.Command(help: "Show the large cover of the song that plays at the start")
     now: bool,
+    @cli.Command(help: "Show the queue at the start")
+    queue: bool,
+    @cli.Command(help: "Show the settings at the start")
+    settings: bool,
     @cli.Command(help: "Open the menu of the song that plays at the start")
     menu: bool,
     @cli.Command(help: "How wide the window is at the start, from 860", default: "1160")
@@ -24,6 +28,9 @@ priv struct Options {
     @cli.Command(help: "Play an invented library, without Spotify or sound")
     demo: bool,
 }
+
+/// As `app/package.blood` has it.
+pub const VERSION: str = "0.0.1"
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
 
@@ -149,8 +156,60 @@ priv fn work(
 priv fn first_state(o: Options, now_ms: u64) -> core.state.State {
     let s = core.state.State.start(now_ms)
     if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
-    if o.now { core.state.update(mut s, .ShowNow) }
+    if o.queue || o.menu { core.state.update(mut s, .ToggleQueue) }
+    if o.settings { core.state.update(mut s, .ShowSettings) }
     s
+}
+
+/// Tells Soloist what the state still has to say to it.
+priv fn say_goodbye(mut s: core.state.State) needs { app.Outside } {
+    core.state.leave(mut s)
+    for effect in move std.mem.take(mut s.outbox) {
+        if effect is .Soloist(_) { let _ = app.Outside.ask(effect, s.now_ms) }
+    }
+}
+
+/// A picture disturbs nobody, and is drawn with all its letters at once.
+priv fn open_window(o: Options) -> ui.app.Runner<ui.app.Main, core.state.Msg>
+    needs { ui.WindowHost }
+{
+    if o.shot.is_some() { ui.app.Runner.open_headless<ui.app.Main, core.state.Msg>() }
+    else { ui.app.Runner.open<ui.app.Main, core.state.Msg>() }
+}
+
+/// Saves what the window shows. Says whether that worked.
+priv fn photograph(mut r: ui.app.Runner<ui.app.Main, core.state.Msg>, path: str) -> bool
+    needs { ui.WindowHost }
+{
+    let saved = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => saved = w.screenshot(path) }
+    saved
+}
+
+/// An answer may ask for more, such as the cover of a song that just came in. So it goes on until
+/// nothing is left to ask. Returns whether anything came back. `hung` is the window that wakes.
+priv fn settle(
+    mut s: core.state.State,
+    mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
+    mut hung: u64,
+) -> bool needs { app.Outside, app.panel.Panel, std.sys.Clock, ui.WindowHost } {
+    let changed = false
+    for _ in 0..ROUNDS_MAX {
+        // Covers go to the window, so nothing can be answered before it is there.
+        if !r.is_open(ui.app.MAIN) { break }
+        s.now_ms = now_ms()
+        let window = r.window_handle(ui.app.MAIN)
+        if window != hung {
+            app.Outside.hang_bell(window)
+            hung = window
+        }
+        if work(mut s, mut r) {
+            r.invalidate(ui.app.MAIN)
+            changed = true
+        }
+        if s.outbox.is_empty() { break }
+    }
+    changed
 }
 
 /// Shows the window until it closes. Returns the exit status.
@@ -161,9 +220,8 @@ priv fn play(o: Options) -> u8
     let s = first_state(o, opened_ms)
     let wish = o.open.clone()
     let wants_menu = o.menu
-    // A picture disturbs nobody, and is drawn with all its letters at once.
-    let r = if o.shot.is_some() { ui.app.Runner.open_headless<ui.app.Main, core.state.Msg>() }
-        else { ui.app.Runner.open<ui.app.Main, core.state.Msg>() }
+    let wants_stage = o.now
+    let r = open_window(o)
     let code: u8 = 0
     let hung: u64 = 0
     let places = app.view.Places.new()
@@ -172,25 +230,15 @@ priv fn play(o: Options) -> u8
     let brisk: u64 = 1
     // Ends: when the window closes, or once the picture is saved.
     loop {
-        // An answer may ask for more, such as the cover of a song that just came in.
-        // Covers go to the window, so nothing can be answered before it is there.
-        for _ in 0..ROUNDS_MAX {
-            if !r.is_open(ui.app.MAIN) { break }
-            s.now_ms = now_ms()
-            let window = r.window_handle(ui.app.MAIN)
-            if window != hung {
-                app.Outside.hang_bell(window)
-                hung = window
-            }
-            if work(mut s, mut r) {
-                r.invalidate(ui.app.MAIN)
-                brisk = 1
-            }
-            if s.outbox.is_empty() { break }
-        }
+        if settle(mut s, mut r, mut hung) { brisk = 1 }
         if s.load is .Ready && std.mem.take(mut wish) is .Some(uri) {
             core.state.update(mut s, .Open { uri })
             continue
+        }
+        // There is no cover before there is a song.
+        if wants_stage && wish.is_none() && s.player.track.is_some() {
+            wants_stage = false
+            core.state.update(mut s, .ToggleStage)
         }
         // Its button has to be drawn before it can open beside it.
         if wants_menu && wish.is_none() { core.state.update(mut s, .Menu { spot: .Playing }) }
@@ -215,12 +263,11 @@ priv fn play(o: Options) -> u8
         )
         if !going { break }
         if o.shot is .Some(path) && now_ms() > opened_ms + 2000 {
-            let saved = false
-            let _ = r.with_window(ui.app.MAIN) { mut w => saved = w.screenshot(path) }
-            if !saved { code = 1 }
+            if !photograph(mut r, path) { code = 1 }
             break
         }
     }
+    say_goodbye(mut s)
     r.close()
     code
 }

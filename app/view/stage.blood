@@ -1,0 +1,74 @@
+/// The cover of the song that plays, alone, over the page. All else about the song is in the bar.
+namespace app.view
+
+/// Spotify's largest cover has 640 pixels on each side, so it gets no larger.
+priv const STAGE_MAX: f32 = 640.0
+
+/// The way out, for a press and for the escape key.
+priv const LEAVE: str = "Close the large cover"
+
+/// The side of the cover in what `width` and `height` leave. The same space above and below keeps
+/// it in the middle.
+priv fn stage_side(width: f32, height: f32) -> f32 {
+    let room = std.num.min(width - 2.0 * app.look.GAP, height - 2.0 * app.look.HEAD_H)
+    std.num.min(room, STAGE_MAX)
+}
+
+priv fn stage(
+    s: core.state.State,
+    width: f32,
+    height: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    // An open menu closes first.
+    if s.menu.is_none() { v.key(.Escape, ui.Mods {}, .ToggleStage) }
+    let (url, spare) = if s.player.track is .Some(t) { (t.poster(), t.art.clone()) } else {
+        ("", "")
+    }
+    let tint = app.look.color(s.covers.of(url, .Huge, spare).tint)
+    let ground = app.look.color(app.look.GROUND)
+    let quiet = v.style(ui.Style { gradient: .Some(ui.Gradient {
+        from: ui.Color.mix_srgb(ground, tint, 0.5),
+        to: ui.Color.mix_srgb(ground, tint, 0.3),
+        vertical: true,
+    }) })
+    v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: quiet }) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if s.player.track.is_none() {
+                say_nothing(width, mut v)
+                return
+            }
+            let side = stage_side(width, height)
+            let shade = v.style(ui.Style {
+                radius: app.look.RADIUS,
+                bg: .Some(ground),
+                shadow_blur: 60.0,
+                shadow_dy: 16.0,
+                shadow_alpha: 0.4,
+            })
+            v.stack("shade", ui.Box { w: .Fixed(side), h: .Fixed(side), style: shade }) { mut v =>
+                cover(mut v, s, "art", url, spare, side, app.look.RADIUS, mut places)
+            }
+        }
+        // Beside the window's own buttons.
+        let pad = ui.Insets { left: app.look.SIDEBAR_SLIM, top: 0.0, right: 10.0, bottom: 0.0 }
+        v.row(
+            "head",
+            ui.Box { w: .Fill, h: .Fixed(app.look.HEAD_H), align: .Center, pad },
+        ) { mut v =>
+            v.row("from", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let .Some(from) = s.source() else { return }
+                let room = width - app.look.SIDEBAR_SLIM - 60.0
+                links(mut v, "list", [from], room, font(app.look.SMALL), app.look.SOFT)
+            }
+            symbol(mut v, "leave", "chevron.down", LEAVE, 32.0, 15.0, app.look.INK, .ToggleStage)
+        }
+    }
+}
+
+/// Between two songs, or when the player of another device took over.
+priv fn say_nothing(width: f32, mut v: ui.View<core.state.Msg>) {
+    let f = font(app.look.HEADING, app.look.SEMIBOLD)
+    line(mut v, "t", "Nothing is playing", width, f, app.look.SOFT)
+}

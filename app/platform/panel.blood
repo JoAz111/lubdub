@@ -3,9 +3,10 @@
 namespace app.panel
 
 pub service Panel {
-    /// Starts to listen for presses. Each one wakes `window`. On a Mac, closing the window only
-    /// hides it from then on. Call it once.
+    /// Starts to listen for presses. Each one wakes `window`. Call it once.
     fn open(window: u64)
+    /// Whether closing the window only hides it. Where nothing could bring it back, it never does.
+    fn stay(on: bool)
     /// The presses since the last call.
     fn keys() -> Vec<core.player.Key>
     /// Tells the system what plays now. It moves the clock by itself from there.
@@ -78,10 +79,11 @@ pub shareable extern service Posix {
 pub layer Panel.System(road: Option<Road>): Panel needs { app.panel.mac.Apple, Posix } {
     fn open(window: u64) {
         if std.os.target() is .MacOs {
-            app.panel.mac.stay()
+            app.panel.mac.stay(true)
             if road is .Some(r) { app.panel.mac.listen(r, window) }
         }
     }
+    fn stay(on: bool) { if std.os.target() is .MacOs { app.panel.mac.stay(on) } }
     fn keys() -> Vec<core.player.Key> {
         let out: Vec<core.player.Key> = []
         if std.os.target() is .MacOs && road is .Some(r) {
