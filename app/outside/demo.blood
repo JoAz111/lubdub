@@ -59,20 +59,55 @@ pub struct Stage {
     songs: u64
 }
 
+priv fn link(kind: str, n: u64, name: str) -> core.music.Link {
+    core.music.Link { uri: "spotify:$kind:$n", name: name.clone() }
+}
+
+priv fn artist(n: u64) -> core.music.Collection {
+    let core.music.Link { uri, name } = link("artist", n, BANDS[n])
+    core.music.Collection { uri, title: name, art: "demo:$n", poster: "demo:$n" }
+}
+
+/// The first ones are the albums that the songs are from. The others only fill the pages.
+priv const ALBUMS: u64 = 5 * 9
+/// Every artist has one of each.
+priv const GROUPS: [core.music.Group; 9] = [
+    .Album, .Album, .Album, .Single, .Single, .Single, .Compilation, .AppearsOn, .AppearsOn,
+]
+
+priv fn album(n: u64) -> core.music.Collection {
+    let band = if n < 5 { n } else { n * 3 % 5 }
+    core.music.Collection {
+        uri: "spotify:album:$n",
+        title: if n < 5 { RECORDS[n].clone() } else { TITLES[n % 14].clone() },
+        by: [link("artist", band, BANDS[band])],
+        art: "demo:${n + 3}",
+        poster: "demo:${n + 3}",
+        group: GROUPS[n / 5 % GROUPS.len],
+        year: "${2024 - n % 15}",
+        label: "Harbour Records",
+    }
+}
+
+priv fn albums_by(artist: str) -> Vec<core.music.Collection> {
+    [album(n) for n in 0..ALBUMS if album(n).by[0].uri == artist]
+}
+
 priv fn song(i: u64) -> core.music.Track {
     let band = i * 3 % 5
     core.music.Track {
         uri: "spotify:track:$i",
         title: TITLES[i % 14].clone(),
-        artist: BANDS[band].clone(),
-        album: RECORDS[band].clone(),
+        artists: [link("artist", band, BANDS[band])],
+        album: link("album", band, RECORDS[band]),
         art: "demo:${band + 3}",
         duration_ms: 148_000 + i * 7919 % 140_000,
     }
 }
 
 priv fn number(uri: str) -> u64 {
-    std.num.parse_u64(uri.replace("spotify:track:", "").replace("demo:", "")) ?? 0
+    let parts = uri.split(":")
+    std.num.parse_u64(parts[parts.len() - 1]) ?? 0
 }
 
 priv fn songs(first: u64, n: u64) -> Vec<core.music.Track> {
@@ -88,7 +123,7 @@ priv fn library() -> Vec<core.music.Collection> {
             core.music.Collection {
                 uri: "demo:list:$i",
                 title: LISTS[i].clone(),
-                by: "You",
+                by: [core.music.Link { name: "You" }],
                 art: "demo:$i",
                 poster: "demo:$i",
             }
@@ -106,19 +141,12 @@ priv fn find(text: str) -> core.music.Found {
     let out = core.music.Found {}
     for i in 0..TITLES.len {
         let t = song(i)
-        if fits(t.title, text) || fits(t.artist, text) || fits(t.album, text) { out.tracks.push(t) }
+        let names = "${t.title} ${core.music.names(t.artists)} ${t.album.name}"
+        if fits(names, text) { out.tracks.push(t) }
     }
     for i in 0..RECORDS.len {
-        if fits(RECORDS[i], text) || fits(BANDS[i], text) {
-            let (uri, art) = ("spotify:album:$i", "demo:${i + 3}")
-            let (title, by) = (RECORDS[i].clone(), BANDS[i].clone())
-            out.albums.push(core.music.Collection { uri, title, by, art: art.clone(), poster: art })
-        }
-        if fits(BANDS[i], text) {
-            let (uri, art) = ("spotify:artist:$i", "demo:$i")
-            let title = BANDS[i].clone()
-            out.artists.push(core.music.Collection { uri, title, art: art.clone(), poster: art })
-        }
+        if fits(RECORDS[i], text) || fits(BANDS[i], text) { out.albums.push(album(i)) }
+        if fits(BANDS[i], text) { out.artists.push(artist(i)) }
     }
     out.playlists = [c.clone() for c in library() if fits(c.title, text)]
     out
@@ -211,9 +239,34 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => [.Library { items: library() }]
         .Search { visit, text } => [.Found { visit, found: find(text) }]
-        .LoadArtist { visit, artist } => [.Found { visit, found: find(artist.title) }]
+        .LoadHome { visit, range } => {
+            let first = match range { .Month => 0u64, .HalfYear => 5, .Year => 9 }
+            let last = library().slice(0, 4)
+            last.append_move([album(n) for n in 0..6u64])
+            let artists = [artist((n + first) % 5) for n in 0..5u64]
+            [.Found { visit, found: core.music.Found {
+                tracks: songs(first, 14), albums: last, artists } }]
+        }
+        .LoadArtist { visit, artist: who } => {
+            let list = artist(number(who.uri) % 5)
+            let found = core.music.Found {
+                tracks: find(list.title).tracks, albums: albums_by(list.uri) }
+            [.About { visit, list }, .Found { visit, found }]
+        }
         .LoadTracks { visit, list, .. } => {
-            let n = number(list.uri.replace("list:", ""))
+            let n = number(list.uri)
+            if list.kind() is .Album {
+                let whole = album(n)
+                let tracks = songs(0, 60)
+                tracks.retain { t => t.album.uri == "spotify:album:${n % 5}" }
+                let more = albums_by(whole.by[0].uri)
+                more.retain { c => c.uri != whole.uri }
+                return [
+                    .About { visit, list: whole },
+                    .Tracks { visit, offset: 0, tracks, more: false },
+                    .More { visit, albums: more },
+                ]
+            }
             [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]

@@ -45,19 +45,15 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
 pub fn receive(mut s: State, move news: News) {
     match move news {
         .Soloist(event) => hear(mut s, event)
-        .Library { items } => {
-            s.library = items
-            if !s.chose && s.page is .Now && s.library.len() > 0 {
-                let first = s.library[0].clone()
-                open(mut s, first)
-                // The listener came from nowhere, so there is no way back.
-                s.history = []
-            }
-        }
+        .Library { items } => s.library = items
         .Tracks { visit, offset, tracks, more } => {
             if visit == s.visit { add_tracks(mut s, offset, tracks, more) }
         }
         .Found { visit, found } => if visit == s.visit { add_found(mut s, found) }
+        .About { visit, list } => if visit == s.visit { add_about(mut s, list) }
+        .More { visit, albums } => if visit == s.visit && s.page is .List { .. } {
+            s.albums = albums
+        }
         .Sound(sound) => set_sound(mut s, sound)
         .Key(key) => obey(mut s, key)
         // Songs that are already here stay.

@@ -7,7 +7,8 @@ A fast, good-looking native Spotify player, written in
 the window and the controls.
 
 **Status:** early. Lubdub gets Soloist from Spotify, starts it, and shows and controls what it
-plays. Your playlists, albums and liked songs are in it, and so is search. On a Mac, the media keys
+plays. It opens with what you played last and most. Your playlists, albums and
+liked songs are in it, and so are search and pages for artists and albums. On a Mac, the media keys
 and the player in the menu bar work too. It is meant for Mac, Linux and Windows, and so far has only run on a Mac. See
 [the architecture](docs/architecture.md) for the plan.
 
@@ -25,7 +26,8 @@ own list of devices. `-- --demo` plays an invented library instead, without Spot
 
 Space plays and pauses. Command with the arrow keys skips and changes the volume.
 Command-F or Command-K searches, and Command-[ goes back.
-`-- --demo --songs 10000` tries long lists, and `-- --help` shows the rest.
+`-- --demo --songs 10000` tries long lists, `-- --demo --shot FILE` saves a picture without opening a
+window, and `-- --help` shows the rest.
 
 ## Work on it
 

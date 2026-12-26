@@ -1,0 +1,64 @@
+/// The first page: what the listener played last, and most.
+namespace app.view
+
+priv const RANGES: [(core.state.Range, str); 3] = [
+    (.Month, "4 weeks"), (.HalfYear, "6 months"), (.Year, "1 year"),
+]
+
+/// How far back the favourites go.
+priv fn ranges(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    v.row("since", ui.Box { w: .Fixed(width), h: .Fixed(64.0), align: .End, gap: 6.0 }) { mut v =>
+        let title = "Your favourites"
+        v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            line(mut v, "t", title, width - 260.0, font(22.0, app.look.BOLD), app.look.INK)
+        }
+        for (range, name) in RANGES {
+            let on = s.range == range
+            let paper = app.look.color(app.look.INK)
+            let st = v.style(ui.Style {
+                font: font(12.0, app.look.MEDIUM),
+                color: .Some(app.look.color(if on { app.look.INK } else { app.look.MUTED })),
+                hover_color: .Some(paper),
+                bg: .Some(paper.with_alpha(if on { LIT * 2.0 } else { 0.0 })),
+                radius: 14.0,
+                pad: ui.Insets.xy(12.0, 6.0),
+            })
+            v.button_styled(name, name, st, .Since { range })
+        }
+    }
+}
+
+priv fn home_hint(s: core.state.State) -> Option<str> {
+    if s.trouble is .Some(.Permission) {
+        return .Some("Spotify asks you to allow this page to see what you played.")
+    }
+    match s.load {
+        .Waiting => .Some("Loading…")
+        .Failed => .Some("Spotify did not send what you played. Your library still works.")
+        .Ready => {
+            let empty = s.tracks.is_empty() && s.artists.is_empty() && s.albums.is_empty()
+            if empty { .Some("Play some music, and it will show up here.") } else { .None }
+        }
+    }
+}
+
+priv fn home_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
+        if !(s.account is .SignedIn) {
+            say(mut v, "hello", "Sign in to see your music here.", app.look.MUTED)
+            return
+        }
+        cards(s, "Played last", s.albums, .None, 1, width, mut v)
+        // A short time may be empty when a longer one is not.
+        if s.load is .Ready {
+            ranges(s, width, mut v)
+            cards(s, "Artists", s.artists, .None, 1, width, mut v)
+            some_songs(s, "Songs", 0, s.tracks.len(), width, mut v)
+        }
+        if home_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
+        if s.trouble is .Some(.Permission) {
+            v.spacer("gap", .Fill, .Fixed(14.0))
+            word_button(mut v, "allow", "Allow", true, .Account(.SignIn))
+        }
+    }
+}

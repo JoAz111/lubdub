@@ -218,7 +218,48 @@ test "a search waits for the last letter, and what it found is kept" {
     update(mut s, .Back)
     assert s.page is .Search && s.tracks.len() == 2 && s.outbox.is_empty()
     update(mut s, .Back)
-    assert s.page is .Now && s.history.is_empty()
+    assert s.page is .Home && s.history.is_empty()
+}
+
+test "a song leads to its album and its artists, and the way back asks nobody" {
+    let s = playing()
+    let ada = core.music.Link { uri: "spotify:artist:ada", name: "Ada" }
+    let rec = core.music.Link { uri: "spotify:album:rec", name: "Rec" }
+    let t = core.music.Track { uri: "a", artists: [ada], album: rec, art: "cover" }
+    s.player.track = .Some(t)
+    update(mut s, .Open { uri: "" })
+    assert s.page is .Home
+    update(mut s, .Open { uri: "spotify:album:rec" })
+    // The name and the cover are there before Spotify answers.
+    assert s.page is .List { list } && list.title == "Rec" && list.poster == "cover"
+    let whole = core.music.Collection { uri: "spotify:album:rec", title: "Rec", year: "1981" }
+    receive(mut s, .About { visit: s.visit, list: whole })
+    receive(mut s, .About { visit: s.visit, list: list("other") })
+    assert s.page is .List { list } && list.year == "1981"
+    update(mut s, .Open { uri: "spotify:artist:ada" })
+    receive(mut s, .Found { visit: s.visit, found: core.music.Found { tracks: [song("x")] } })
+    update(mut s, .Back)
+    s.outbox = []
+    update(mut s, .Open { uri: "spotify:artist:ada" })
+    assert s.tracks.len() == 1 && s.load is .Ready && s.outbox.is_empty()
+}
+
+test "the first page shows what it knows, and asks again only when that is old" {
+    let s = State { account: .SignedIn, now_ms: 1_000 }
+    update(mut s, .ShowNow)
+    update(mut s, .ShowHome)
+    assert s.outbox == [Effect.LoadHome { visit: 2, range: .Month }]
+    receive(mut s, .Found { visit: 2, found: core.music.Found { tracks: [song("x")] } })
+    s.outbox = []
+    update(mut s, .ShowNow)
+    update(mut s, .Back)
+    assert s.tracks.len() == 1 && s.outbox.is_empty()
+    update(mut s, .Since { range: .Year })
+    // The old songs stay until the new ones come.
+    assert s.tracks.len() == 1 && s.outbox.len() == 1
+    s.now_ms += 10 * 60_000
+    update(mut s, .Since { range: .Month })
+    assert s.outbox.len() == 2
 }
 
 test "a late answer to an older search is dropped" {
@@ -252,7 +293,9 @@ test "signing in asks for the client ID once, and signing out leaves nothing beh
     update(mut s, .Account(.SaveId))
     s.outbox = []
     receive(mut s, .Account(.SignedIn))
+    assert s.outbox.any({ e => e is .LoadHome { .. } })
     receive(mut s, .Library { items: [list("mine")] })
+    update(mut s, .Open { uri: "mine" })
     let visit = s.visit
     receive(mut s, .Tracks { visit, offset: 0, tracks: [song("x")], more: false })
     assert s.open() == "mine" && s.tracks.len() == 1
@@ -269,6 +312,8 @@ priv fn any_news(mut t: std.Tape, visit: u64) -> News {
             .Tracks { visit: page, offset: if more { 0 } else { offset % 8 }, tracks, more }
         }
         .LoadFailed { .. } => .LoadFailed { visit: page }
+        .About { list, .. } => .About { visit: page, list }
+        .More { albums, .. } => .More { visit: page, albums }
         .Found { found, .. } => .Found { visit: page, found }
         other => other
     }

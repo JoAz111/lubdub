@@ -9,6 +9,8 @@ priv struct Pretended {
     /// The access token that counts, by number.
     valid: u64 = 1
     renewals: u64 = 0
+    /// What the listener allowed, when Spotify says so.
+    scope: str = ""
     /// The next answers have this status, so many times.
     bad: u64 = 0
     bad_left: u64 = 0
@@ -29,8 +31,20 @@ priv fn songs(from: u64, total: u64) -> str {
     "{\"total\":$total,\"items\":[${std.text.join(all, ",")}]}"
 }
 
+/// An album asked for as a whole, with its first songs in it.
+priv fn whole(total: u64) -> str {
+    let by = r#"[{"uri":"spotify:artist:a","name":"Ada"}]"#
+    let head = r#""uri":"spotify:album:b","name":"B","label":"L","release_date":"1981""#
+    "{$head,\"artists\":$by,\"tracks\":${songs(0, total)}}"
+}
+
+/// One song from the list of the listener, and one from elsewhere.
+priv const PLAYED: str = r#"{"items":[
+    {"track":{"uri":"spotify:track:1"},"context":{"uri":"spotify:playlist:x"}},
+    {"track":{"uri":"spotify:track:2","album":{"uri":"spotify:album:z"}},"context":null}]}"#
+
 priv const FOUND: str = r#"{"tracks":{"items":[
-    {"uri":"spotify:track:1","name":"One","artists":[{"name":"Ada"}]},
+    {"uri":"spotify:track:1","name":"One","artists":[{"uri":"spotify:artist:a","name":"Ada"}]},
     {"uri":"spotify:track:2","name":"Ada","artists":[{"name":"Someone"}]}]},
     "artists":{"items":[{"uri":"spotify:artist:a","name":"Ada"}]}}"#
 
@@ -41,7 +55,9 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
         p.renewals += 1
         p.valid += 1
         let n = p.valid
-        let body = "{\"access_token\":\"t$n\",\"expires_in\":3600,\"refresh_token\":\"r$n\"}"
+        let scope = if p.scope.is_empty() { "null" } else { "\"${p.scope}\"" }
+        let token = "\"access_token\":\"t$n\",\"refresh_token\":\"r$n\""
+        let body = "{$token,\"expires_in\":3600,\"scope\":$scope}"
         if !r.body.contains("refresh_token=r${n - 1}") && !r.body.contains("code=yes") {
             return app.Answer { status: 400, body: r#"{"error":"invalid_grant"}"# }
         }
@@ -55,9 +71,17 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     let parts = path.split("offset=")
     let from = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
     let body = if path.starts_with("/me/tracks") { rows("track", from, 50, p.songs) }
-        else if path.starts_with("/albums/") { songs(from, p.songs) }
+        else if path.starts_with("/albums/") {
+            if path.contains("/tracks") { songs(from, p.songs) } else { whole(p.songs) }
+        } else if path.contains("recently-played") { PLAYED.clone() }
+        else if path.starts_with("/me/top/tracks") { songs(0, 3) }
+        else if path.starts_with("/me/top/artists") {
+            r#"{"total":1,"items":[{"uri":"spotify:artist:a","name":"Ada"}]}"#
+        }
         else if path.starts_with("/me/albums") {
             r#"{"total":1,"items":[{"album":{"uri":"spotify:album:b","name":"B"}}]}"#
+        } else if path.starts_with("/artists/") && !path.contains("/albums") {
+            r#"{"uri":"spotify:artist:a","name":"Ada","images":[{"url":"face","width":300}]}"#
         } else if path.starts_with("/artists/") {
             r#"{"total":30,"items":[{"uri":"spotify:album:c","name":"C"}]}"#
         } else if path.starts_with("/search?") { FOUND.clone() }
@@ -280,7 +304,10 @@ test "an album lends its songs its name, and is fetched once when it is kept" {
         let kept = Job.Tracks { visit: 1, list, keep: true }
         let news = g.does([passing])
         assert parts(news) == [(0, 50, true), (50, 20, false)]
-        assert news[0] is .Tracks { tracks, .. } && tracks[0].album == "B"
+        // A link knew only the name.
+        assert news[0] is .About { list, .. } && list.label == "L" && list.year == "1981"
+        assert news[1] is .Tracks { tracks, .. } && tracks[0].album.name == "B"
+        assert news[news.len() - 1] is .More { albums, .. } && albums.len() == 1
         let _ = g.does([kept.clone()])
         let _ = g.asked()
         assert parts(g.does([kept])) == [(0, 70, false)]
@@ -297,7 +324,39 @@ test "a search finds songs, and an artist only their own" {
         let news = g.does([.FindAccount, search, .Artist { visit: 5, artist: ada }])
         assert news[1] is .Found { visit: 4, found } && found.tracks.len() == 2
         assert g.asked().any({ a => a.contains("q=a%20%26%20b") })
-        assert news[2] is .Found { visit: 5, found } && found.tracks.len() == 1
-        assert news[2] is .Found { found, .. } && found.albums.len() == 2
+        assert news[2] is .About { list, .. } && list.art == "face"
+        // The first of each kind at once, and then the others: 2 more albums, 2 more singles.
+        assert news[3] is .Found { visit: 5, found } && found.tracks.len() == 1
+        assert news[3] is .Found { found, .. } && found.albums.len() == 4
+        assert news[4] is .Found { found, .. } && found.albums.len() == 8
+    }
+}
+
+test "the first page shows what was played, or says that it may not" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let home = Job.Home { visit: 7, range: .HalfYear }
+        g.set { mut p => p.scope = "user-read-private user-top-read" }
+        let news = g.does([.FindAccount, .Library, home.clone()])
+        assert news[news.len() - 1] == core.state.News.Trouble(.Permission)
+        assert !g.asked().any({ a => a.contains("/me/top/") })
+        // A new token comes with what was allowed since.
+        g.set { mut p =>
+            p.scope = "user-read-recently-played user-top-read"
+            p.bad = 401
+            p.bad_left = 1
+        }
+        let _ = g.does([.Library])
+        let got = g.does([home])
+        assert got.len() == 1
+        let .Found { visit: 7, found } = got[0] else {
+            assert false
+            return
+        }
+        assert found.albums.len() == 2 && found.albums[0].uri == "spotify:playlist:x"
+        assert found.albums[1].uri == "spotify:album:z"
+        assert found.artists.len() == 1 && found.tracks.len() == 3
+        assert g.asked().any({ a => a.contains("time_range=medium_term") })
     }
 }

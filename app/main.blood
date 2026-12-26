@@ -5,10 +5,12 @@ namespace app
 @derive(cli.Command)
 @cli.Command(name: "lubdub")
 priv struct Options {
-    @cli.Command(help: "Save the window as a PNG after two seconds, and quit")
+    @cli.Command(help: "Save a picture as a PNG after two seconds, without opening a window")
     shot: Option<str>,
     @cli.Command(help: "Search for this at the start")
     find: Option<str>,
+    @cli.Command(help: "Open this at the start, by its address, if the first page leads there")
+    open: Option<str>,
     @cli.Command(help: "How many songs each list of the demo has", default: "14")
     songs: u64,
     @cli.Command(help: "Play an invented library, without Spotify or sound")
@@ -92,7 +94,10 @@ priv fn play(o: Options) -> u8
     let opened_ms = now_ms()
     let s = core.state.State.start(opened_ms)
     if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
-    let r = ui.app.Runner.open<ui.app.Main, core.state.Msg>()
+    let wish = o.open.clone()
+    // A picture disturbs nobody, and is drawn with all its letters at once.
+    let r = if o.shot.is_some() { ui.app.Runner.open_headless<ui.app.Main, core.state.Msg>() }
+        else { ui.app.Runner.open<ui.app.Main, core.state.Msg>() }
     let code: u8 = 0
     let hung: u64 = 0
     // Ends: when the window closes, or once the picture is saved.
@@ -109,6 +114,10 @@ priv fn play(o: Options) -> u8
             }
             if work(mut s, mut r) { r.invalidate(ui.app.MAIN) }
             if s.outbox.is_empty() { break }
+        }
+        if s.load is .Ready && std.mem.take(mut wish) is .Some(uri) {
+            core.state.update(mut s, .Open { uri })
+            continue
         }
         let before = app.view.in_sight(s)
         s.sight = sight(s, mut r)

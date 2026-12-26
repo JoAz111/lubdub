@@ -11,6 +11,7 @@ pub enum Job {
     SignOut
     Library
     Tracks { visit: u64, list: core.music.Collection, keep: bool }
+    Home { visit: u64, range: core.state.Range }
     Artist { visit: u64, artist: core.music.Collection }
     Search { visit: u64, text: str }
     PlayIn { context: str, track: str }
@@ -22,7 +23,7 @@ pub enum Job {
 pub fn Job.lane(j: Job) -> Lane {
     match j {
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
-        .Tracks { .. } | .Artist { .. } | .Search { .. } => .Tracks
+        .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } => .Presses
     }
 }
@@ -30,7 +31,8 @@ pub fn Job.lane(j: Job) -> Lane {
 /// The page that waits for this job.
 priv fn Job.visit(j: Job) -> Option<u64> {
     match j {
-        .Tracks { visit, .. } | .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
+        .Tracks { visit, .. } | .Home { visit, .. } => .Some(visit)
+        .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .None
         .PlayIn { .. } | .PlayThese { .. } => .None
     }
@@ -143,6 +145,7 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .Tracks { visit, list, keep } => load_tracks(d, shelf, visit, list, keep)?
         // Only the newest search counts, and this one is older.
         .Search { visit, text } => if !d.is_wanted_elsewhere(.Tracks) { search(d, visit, text)? }
+        .Home { visit, range } => load_home(d, shelf, visit, range)?
         .Artist { visit, artist } => load_artist(d, visit, artist)?
         .PlayIn { context, track } => {
             start(d, std.json.encode(PlayIn { context_uri: context, offset: At { uri: track } }))?
@@ -170,14 +173,24 @@ priv fn sign_in(d: Desk, shelf: app.shelf.Shelf, move id: Option<core.account.Cl
 {
     if id is .Some(new) {
         shelf.keep_client_id(new)
-        d.session.with { mut s => s.id = .Some(new.clone()) }
+        // Another app has nothing of the last sign-in.
+        d.session.with { mut s =>
+            if s.id != .Some(new.clone()) { s.forget() }
+            s.id = .Some(new.clone())
+        }
     }
     let kept = try { browse(d)? } catch { why => {
-        post(.Account(.SignedOut))
+        post(.Account(before(d)))
         fail why
     } }
-    post(.Account(if kept.is_some() { .SignedIn } else { .SignedOut }))
+    post(.Account(if kept.is_some() { .SignedIn } else { before(d) }))
     if kept == .Some(false) { fail .NotSaved }
+}
+
+/// Where a sign-in that came to nothing leaves the listener. One who only wanted to allow more is
+/// still signed in.
+priv fn before(d: Desk) -> core.account.Account {
+    if d.session.with({ mut s => s.is_signed_in() }) { .SignedIn } else { .SignedOut }
 }
 
 /// Sends the listener to Spotify's page and waits for them. Says whether the sign-in could be kept.
@@ -200,7 +213,11 @@ priv const LISTS_PAGE: u64 = 50
 priv const LISTS_MAX: u64 = 500
 
 priv fn liked() -> core.music.Collection {
-    core.music.Collection { uri: core.music.LIKED, title: "Liked Songs", by: "You" }
+    core.music.Collection {
+        uri: core.music.LIKED,
+        title: "Liked Songs",
+        by: [core.music.Link { name: "You" }],
+    }
 }
 
 /// The saved lists at once, and then what Spotify has now.
@@ -252,28 +269,100 @@ priv fn search(d: Desk, visit: u64, text: str) needs { Tools } fails { core.acco
     post(.Found { visit, found: found(get(d, "$path&q=${app.signin.escaped(text)}")?)? })
 }
 
+priv fn about(json: str) -> core.music.Collection fails { core.account.Trouble } {
+    core.catalog.one(json) ?? fail .Garbled
+}
+
+/// The kinds of albums, and how many of each we show. Spotify counts every ten as a request.
+priv const GROUPS: [(str, u64); 4] = [
+    ("album", 50), ("single", 30), ("compilation", 10), ("appears_on", 10),
+]
+
+/// The artist, their songs and the newest albums of each kind at once, and then the other albums.
 /// Spotify no longer says what an artist is best known for, so a search has to do.
 priv fn load_artist(d: Desk, visit: u64, artist: core.music.Collection)
     needs { Tools } fails { core.account.Trouble }
 {
-    let id = app.signin.escaped(artist.uri.replace("spotify:artist:", ""))
+    let id = id_of(artist.uri)
     let name = artist.title.replace("\"", " ")
-    let albums = "/artists/$id/albums?include_groups=album,single&limit=$FOUND_MAX"
-    let paths = [
+    let paths: Vec<str> = [
+        "/artists/$id",
         "/search?type=track&limit=$FOUND_MAX&q=${app.signin.escaped("artist:\"$name\"")}",
-        "$albums&offset=0",
-        "$albums&offset=$FOUND_MAX",
     ]
-    let asks = [app.Request { url: "${app.session.API}$p" } for p in paths]
-    let got = app.session.call(d.session, asks)?
-    let all = found(got[0])?
+    for (group, _) in GROUPS { paths.push(albums_path(id, group, 0)) }
+    let got = get_all(d, paths)?
+    post(.About { visit, list: about(got[0])? })
+    let all = core.music.Found { tracks: found(got[1])?.tracks }
     // Others have songs with that name in them.
-    all.tracks.retain { t => t.artist.contains(artist.title) }
-    for json in got.slice(1, got.len()) {
-        let page = core.catalog.lists(json) catch { std.json.Bad { .. } => fail .Garbled }
+    all.tracks.retain { t => t.artists.any({ a => a.uri == artist.uri }) }
+    let rest: Vec<str> = []
+    for i in 0..GROUPS.len {
+        let (group, most) = GROUPS[i]
+        let page = albums(got[i + 2])?
+        let at = FOUND_MAX
+        // Ends: each round moves on, up to the total or the most we take.
+        while page.sent > 0 && at < std.num.min(page.total, most) {
+            rest.push(albums_path(id, group, at))
+            at += FOUND_MAX
+        }
         all.albums.append_move(page.items)
     }
+    post(.Found { visit, found: all.clone() })
+    if rest.is_empty() || d.is_wanted_elsewhere(.Tracks) { return }
+    for json in get_all(d, rest)? { all.albums.append_move(move albums(json)?.items) }
     post(.Found { visit, found: all })
+}
+
+priv fn albums_path(id: str, group: str, at: u64) -> str {
+    "/artists/$id/albums?include_groups=$group&limit=$FOUND_MAX&offset=$at"
+}
+
+priv fn albums(json: str) -> core.catalog.Page<core.music.Collection>
+    fails { core.account.Trouble }
+{
+    core.catalog.lists(json) catch { std.json.Bad { .. } => fail .Garbled }
+}
+
+/// Other albums by whoever made this one.
+priv fn load_more(d: Desk, visit: u64, album: core.music.Collection)
+    needs { Tools } fails { core.account.Trouble }
+{
+    if album.by.is_empty() || album.by[0].uri.is_empty() { return }
+    if d.is_wanted_elsewhere(.Tracks) { return }
+    let more = albums(get(d, albums_path(id_of(album.by[0].uri), "album,single", 0))?)?.items
+    more.retain { c => c.uri != album.uri }
+    post(.More { visit, albums: more })
+}
+
+/// How many favourites the first page shows of each kind.
+priv const TOP: u64 = 20
+
+/// What the listener played last, and most.
+priv fn load_home(d: Desk, shelf: app.shelf.Shelf, visit: u64, range: core.state.Range)
+    needs { Tools } fails { core.account.Trouble }
+{
+    // Only the newest visit counts.
+    if d.is_wanted_elsewhere(.Tracks) { return }
+    for scope in ["user-top-read", "user-read-recently-played"] {
+        if !app.session.may(d.session, scope)? { fail .Permission }
+    }
+    // Spotify's own names.
+    let since = match range {
+        .Month => "short_term"
+        .HalfYear => "medium_term"
+        .Year => "long_term"
+    }
+    let got = get_all(d, [
+        "/me/player/recently-played?limit=50",
+        "/me/top/artists?limit=$TOP&time_range=$since",
+        "/me/top/tracks?limit=$TOP&time_range=$since",
+    ])?
+    let mine = shelf.library()
+    let played = try core.catalog.recent(got[0], mine)
+    let songs = try core.catalog.top_songs(got[2])
+    let (.Ok(last), .Ok(tracks)) = (played, songs) else { fail .Garbled }
+    let artists = albums(got[1])?.items
+    post(.Found { visit, found: core.music.Found { tracks, albums: last, artists } })
 }
 
 /// How many pages one connection fetches before the window hears of them.
@@ -291,15 +380,37 @@ priv fn tracks_page(list: core.music.Collection, json: str) -> core.catalog.Page
     good
 }
 
+/// The last part of an address, made safe for a request.
+priv fn id_of(uri: str) -> str {
+    let parts = uri.split(":")
+    app.signin.escaped(parts[parts.len() - 1])
+}
+
 /// What a page of a list holds at most, and its address without the place where it starts.
 priv fn address(list: core.music.Collection) -> (u64, str) {
-    let parts = list.uri.split(":")
-    let id = app.signin.escaped(parts[parts.len() - 1])
+    let id = id_of(list.uri)
     match list.kind() {
         .Liked => (50, "/me/tracks?limit=50")
         .Album => (50, "/albums/$id/tracks?limit=50")
         .Playlist | .Artist => (100, "/playlists/$id/items?limit=100")
     }
+}
+
+/// The first songs of a list, and the list as Spotify describes it now.
+priv fn start_of(d: Desk, visit: u64, list: core.music.Collection)
+    -> (core.music.Collection, core.catalog.Page<core.music.Track>)
+    needs { Tools } fails { core.account.Trouble }
+{
+    if !(list.kind() is .Album) {
+        let (_, path) = address(list)
+        return (list.clone(), tracks_page(list, get(d, "$path&offset=0")?)?)
+    }
+    // An album brings its songs along.
+    let json = get(d, "/albums/${id_of(list.uri)}")?
+    let whole = about(json)?
+    post(.About { visit, list: whole.clone() })
+    let page = core.catalog.album_start(json, whole) catch { std.json.Bad { .. } => fail .Garbled }
+    (whole, page)
 }
 
 /// The saved songs at once. Spotify is asked only when they may have changed.
@@ -315,10 +426,30 @@ priv fn load_tracks(
     let saved = shelf.tracks(list.uri)
     if saved is .Some(have) {
         post(.Tracks { visit, offset: 0, tracks: have.tracks.clone(), more: false })
-        if !list.version.is_empty() && list.version == have.version { return }
+        let is_same = !list.version.is_empty() && list.version == have.version
+        if is_same {
+            if list.kind() is .Album { load_more(d, visit, list)? }
+            return
+        }
     }
+    let (whole, first) = start_of(d, visit, list)?
+    bring(d, shelf, visit, whole, saved, first, keep)?
+    if whole.kind() is .Album { load_more(d, visit, whole)? }
+}
+
+/// The songs after the `first`, in parts, and what is worth keeping.
+priv fn bring(
+    d: Desk,
+    shelf: app.shelf.Shelf,
+    visit: u64,
+    list: core.music.Collection,
+    saved: Option<app.shelf.Songs>,
+    first: core.catalog.Page<core.music.Track>,
+    keep: bool,
+)
+    needs { Tools } fails { core.account.Trouble }
+{
     let (size, path) = address(list)
-    let first = tracks_page(list, get(d, "$path&offset=0")?)?
     let total = std.num.min(first.total, TRACKS_MAX)
     // New liked songs come first, so a list with the same start and length is the same.
     if saved is .Some(have) && list.version.is_empty() && have.total == first.total {
@@ -326,7 +457,7 @@ priv fn load_tracks(
             return
         }
     }
-    let tracks = first.items
+    let tracks = first.items.clone()
     // Over a saved list, the new one comes in one piece, so that nothing jumps.
     let in_parts = saved.is_none()
     if in_parts {
@@ -359,8 +490,15 @@ priv fn load_tracks(
 }
 
 priv fn get(d: Desk, path: str) -> str needs { Tools } fails { core.account.Trouble } {
-    let got = app.session.call(d.session, [app.Request { url: "${app.session.API}$path" }])?
+    let got = get_all(d, [path.clone()])?
     got[0].clone()
+}
+
+/// The answers to `paths`, over one connection.
+priv fn get_all(d: Desk, paths: Vec<str>) -> Vec<str>
+    needs { Tools } fails { core.account.Trouble }
+{
+    app.session.call(d.session, [app.Request { url: "${app.session.API}$p" } for p in paths])?
 }
 
 @derive(std.Json) priv struct At { uri: str }

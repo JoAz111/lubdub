@@ -34,6 +34,43 @@ priv fn line(
     v.text(key, shown, st)
 }
 
+/// Names side by side on one line of `width` points. Those with an address open it.
+priv fn links(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    all: Vec<core.music.Link>,
+    width: f32,
+    f: ui.Font,
+    rgb: u32,
+) {
+    let st = v.style(ui.Style {
+        font: f,
+        color: .Some(app.look.color(rgb)),
+        hover_color: .Some(app.look.color(app.look.INK)),
+        // Without these it would look like a button. The smallest names are just tall enough to
+        // hit.
+        pad: ui.Insets.xy(0.0, 1.0),
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(ui.Color.clear()),
+        pressed_bg: .Some(ui.Color.clear()),
+    })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Hug, gap: LINK_GAP }) { mut v =>
+        let left = width
+        for i in 0..all.len() {
+            // Not even a letter and the ellipsis would fit.
+            if left < f.size_pt * 2.0 { break }
+            let name = if i + 1 < all.len() { "${all[i].name}," } else { all[i].name.clone() }
+            let shown = fit(mut v, name, left, f)
+            left -= v.measure_text(shown, f) + LINK_GAP
+            if all[i].uri.is_empty() { v.text("$i", shown, st) } else {
+                v.button_styled("$i", shown, st, .Open { uri: all[i].uri.clone() })
+            }
+        }
+    }
+}
+
+priv const LINK_GAP: f32 = 4.0
+
 /// A button that is only a symbol. `label` is what a screen reader says.
 priv fn symbol(
     mut v: ui.View<core.state.Msg>,

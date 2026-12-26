@@ -20,10 +20,17 @@ pub struct Session {
     priv rest_ms: u64 = 0
     /// What the Web API calls our player.
     pub player: str = ""
+    /// What the listener allowed. `.None` when Spotify did not say.
+    priv scope: Option<str> = .None
 }
 
 @derive(std.Json)
-priv struct WireToken { access_token: str, expires_in: u64, refresh_token: Option<str> }
+priv struct WireToken {
+    access_token: str
+    expires_in: u64
+    refresh_token: Option<str>
+    scope: Option<str>
+}
 @derive(std.Json) priv struct WireRefusal { error: Option<str> }
 
 /// The time of day. The time since the start stands still while the computer sleeps.
@@ -58,6 +65,7 @@ priv fn Session.fetch(mut s: Session, about: str) -> bool
     let token = std.json.decode<WireToken>(got.body) catch { std.json.Bad { .. } => fail .Garbled }
     s.access = token.access_token
     s.expires_ms = now_ms() + token.expires_in * 1_000
+    s.scope = token.scope
     // Without a new one, the old one stays valid.
     let .Some(fresh) = token.refresh_token else { return true }
     s.refresh = fresh.clone()
@@ -96,6 +104,21 @@ priv fn Session.token(mut s: Session, refused: str) -> str
         ("client_id", id.text()),
     ]))?
     s.access.clone()
+}
+
+pub fn Session.is_signed_in(s: Session) -> bool { !s.refresh.is_empty() }
+
+/// Whether the listener allowed `scope`. Someone who signed in with an older Lubdub may not have.
+pub fn may(session: Mutex<Session>, scope: str) -> bool
+    needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
+{
+    let allowed: Result<Option<str>, core.account.Trouble> = session.with { mut s =>
+        match try s.token("") {
+            .Ok(_) => .Ok(s.scope.clone())
+            .Err(why) => .Err(why)
+        }
+    }
+    match allowed? { .Some(all) => all.split(" ").contains(scope), .None => true }
 }
 
 /// What an answer other than success means.

@@ -5,12 +5,20 @@ namespace app.signin
 
 priv const AUTHORIZE: str = "https://accounts.spotify.com/authorize"
 /// What we may do: read the lists, and start a song on our own player.
-priv const SCOPES: [str; 5] = [
+pub const SCOPES: [str; 12] = [
     "playlist-read-private",
     "playlist-read-collaborative",
     "user-library-read",
     "user-read-playback-state",
     "user-modify-playback-state",
+    "user-read-recently-played",
+    "user-top-read",
+    // For likes, follows and playlists, so that nobody has to sign in once more for those.
+    "user-follow-read",
+    "user-follow-modify",
+    "user-library-modify",
+    "playlist-modify-private",
+    "playlist-modify-public",
 ]
 
 /// One try. `verifier` proves later that the one who asked is the one who came back.

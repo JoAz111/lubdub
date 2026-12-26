@@ -21,28 +21,41 @@ pub fn Size.pixels(size: Size) -> u64 {
 /// One cover in one size.
 @derive(Eq, Hash, Show, std.Draw) pub struct Art { pub url: str, pub size: Size = .Small }
 
+/// The name of something that opens. Without an address it is only a name.
+@derive(Eq, Show, std.Draw, std.Json) pub struct Link { pub uri: str = "", pub name: str = "" }
+
+pub fn names(all: Vec<Link>) -> str { std.text.join([l.name.clone() for l in all], ", ") }
+
 @derive(Eq, Show, std.Draw, std.Json)
 pub struct Track {
     pub uri: str
     pub title: str = ""
-    pub artist: str = ""
-    pub album: str = ""
+    pub artists: Vec<Link> = []
+    pub album: Link = Link {}
     /// Address of the cover, or empty.
     pub art: str = ""
     pub duration_ms: u64 = 0
 }
+
+/// What an album is to the artist whose page it is on.
+@derive(Copy, Eq, Show, std.Draw, std.Json)
+pub enum Group { Album, Single, Compilation, AppearsOn }
 
 /// Anything that opens: a playlist, an album, an artist or the liked songs.
 @derive(Eq, Show, std.Draw, std.Json)
 pub struct Collection {
     pub uri: str
     pub title: str = ""
-    pub by: str = ""
+    pub by: Vec<Link> = []
     /// Addresses of the cover for a row, and for the head of the page.
     pub art: str = ""
     pub poster: str = ""
     /// Changes with every change to the songs. Empty when Spotify does not say.
     pub version: str = ""
+    /// Only albums have these three. The label is known once the album was opened.
+    pub group: Group = .Album
+    pub year: str = ""
+    pub label: str = ""
 }
 
 @derive(Copy, Eq, Show) pub enum Kind { Liked, Playlist, Album, Artist }
@@ -54,7 +67,7 @@ pub fn Collection.kind(c: Collection) -> Kind {
     .Playlist
 }
 
-/// What a search finds, or what an artist has made.
+/// What a search finds, what an artist has made, or what the listener played.
 @derive(Eq, Show, std.Draw)
 pub struct Found {
     pub tracks: Vec<Track> = []

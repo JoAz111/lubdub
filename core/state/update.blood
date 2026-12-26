@@ -97,16 +97,20 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.account = account
     s.trouble = .None
     if account is .SignedIn {
-        if !(before is .SignedIn) { send(mut s, .LoadLibrary) }
+        if before is .SignedIn { return }
+        send(mut s, .LoadLibrary)
+        if s.page is .Home {
+            s.visit += 1
+            load(mut s)
+        }
         return
     }
     if account is .Browser { return }
     // Someone else may be next.
     s.library = []
-    s.chose = false
     s.query = ""
     s.known = []
-    turn_to(mut s, .Now)
+    turn_to(mut s, .Home)
     s.history = []
 }
 
@@ -115,7 +119,9 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
         .SignIn => match s.account {
             .NeedsId => s.asks_id = true
             .SignedOut => sign_in(mut s, .None)
-            .Unknown | .Browser | .SignedIn => {}
+            // Only to ask for more than the last time.
+            .SignedIn => if s.trouble is .Some(.Permission) { sign_in(mut s, .None) }
+            .Unknown | .Browser => {}
         }
         .IdText { text } => {
             s.id = text
@@ -145,10 +151,7 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             if s.search_by_ms is .Some(by) && s.now_ms >= by { search(mut s) }
         }
-        .Open { uri } => {
-            s.chose = true
-            if find(s, uri) is .Some(list) { open(mut s, list) }
-        }
+        .Open { uri } => if find(s, uri) is .Some(list) { open(mut s, list) }
         .PlayRow { at } => play_row(mut s, at)
         .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
             press(mut s, .Enqueue { uri: t.uri })
@@ -188,10 +191,11 @@ pub fn update(mut s: State, move msg: Msg) {
             send(mut s, .StartSound)
         }
         .ShowNow => {
-            s.chose = true
             s.asks_id = false
             if !(s.page is .Now) { turn_to(mut s, .Now) }
         }
+        .ShowHome => show_home(mut s)
+        .Since { range } => since(mut s, range)
         .Find => show_search(mut s)
         .SearchText { text } => set_query(mut s, text)
         .Search => search(mut s)

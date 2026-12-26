@@ -17,12 +17,40 @@ priv fn find_in(
     .None
 }
 
-/// The list at `uri`, wherever the window shows it.
+/// The album or the artist at `uri`, if `t` leads there.
+priv fn behind(t: core.music.Track, uri: str) -> Option<core.music.Collection> {
+    if t.album.uri == uri {
+        let (by, art) = (t.artists.clone(), t.art.clone())
+        let title = t.album.name.clone()
+        return .Some(core.music.Collection {
+            uri: uri.clone(), title, by, art: art.clone(), poster: art })
+    }
+    named(t.artists, uri)
+}
+
+priv fn named(links: Vec<core.music.Link>, uri: str) -> Option<core.music.Collection> {
+    for l in links {
+        if l.uri == uri {
+            return .Some(core.music.Collection { uri: uri.clone(), title: l.name.clone() })
+        }
+    }
+    .None
+}
+
+/// Whatever is at `uri`, wherever the window shows it.
 priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
+    // Names without an address lead nowhere.
+    if uri.is_empty() { return .None }
     if find_in(s.library, uri) is .Some(c) { return .Some(c) }
     if find_in(s.albums, uri) is .Some(c) { return .Some(c) }
     if find_in(s.artists, uri) is .Some(c) { return .Some(c) }
-    find_in(s.playlists, uri)
+    if find_in(s.playlists, uri) is .Some(c) { return .Some(c) }
+    if s.player.track is .Some(t) && behind(t, uri) is .Some(c) { return .Some(c) }
+    if s.page is .List { list } && named(list.by, uri) is .Some(c) { return .Some(c) }
+    for c in s.albums { if named(c.by, uri) is .Some(a) { return .Some(a) } }
+    for t in s.tracks { if behind(t, uri) is .Some(c) { return .Some(c) } }
+    for t in s.upcoming { if behind(t, uri) is .Some(c) { return .Some(c) } }
+    .None
 }
 
 /// Empties the page. Whatever is still on its way for it comes too late now.
@@ -50,11 +78,13 @@ priv fn turn_to(mut s: State, move page: Page) {
 priv fn load(mut s: State) {
     s.asks_id = false
     s.trouble = .None
-    match s.page {
+    match s.page.clone() {
         .Now => {}
+        .Home => load_home(mut s)
         .Search => search(mut s)
         .List { list } => {
             let visit = s.visit
+            if list.kind() is .Artist && recall(mut s, list.uri).is_some() { return }
             let own = s.library.any({ c => c.uri == list.uri })
             send(mut s, if list.kind() is .Artist {
                 Effect.LoadArtist { visit, artist: list.clone() }
@@ -80,14 +110,12 @@ priv fn go_back(mut s: State) {
 }
 
 priv fn show_search(mut s: State) {
-    s.chose = true
     if s.page is .Search { return }
     turn_to(mut s, .Search)
     load(mut s)
 }
 
 priv fn set_query(mut s: State, move text: str) {
-    s.chose = true
     s.query = text
     s.asks_id = false
     if !(s.page is .Search) { turn_to(mut s, .Search) }
@@ -105,23 +133,73 @@ priv fn search(mut s: State) {
     s.trouble = .None
     s.visit += 1
     s.asked = text.clone()
-    for (asked, found) in s.known {
-        if asked == text {
-            show(mut s, found.clone())
-            return
-        }
-    }
+    if recall(mut s, key_of(s)).is_some() { return }
     if !(s.load is .Ready) { s.load = .Waiting }
     send(mut s, .Search { visit: s.visit, text })
 }
 
-/// Takes in what a search found, and remembers it.
-priv fn add_found(mut s: State, move found: core.music.Found) {
-    if s.page is .Search {
-        if s.known.len() == KNOWN_MAX { let _ = s.known.remove(0) ?? ("", core.music.Found {}) }
-        s.known.push((s.asked.clone(), found.clone()))
+/// What the first page shows stays for so long, before it is asked for again.
+priv const HOME_FRESH_MS: u64 = 120_000
+
+/// The favourites and what was played last. What we know shows at once, and is renewed when old.
+priv fn load_home(mut s: State) {
+    if !(s.account is .SignedIn) { return }
+    if recall(mut s, key_of(s)) is .Some(at_ms) && s.now_ms < at_ms + HOME_FRESH_MS { return }
+    send(mut s, .LoadHome { visit: s.visit, range: s.range })
+}
+
+priv fn show_home(mut s: State) {
+    s.asks_id = false
+    if s.page is .Home { return }
+    turn_to(mut s, .Home)
+    load(mut s)
+}
+
+priv fn since(mut s: State, range: Range) {
+    if !(s.page is .Home) || s.range == range { return }
+    s.range = range
+    s.visit += 1
+    // What is there stays until the answer, so that nothing jumps.
+    load_home(mut s)
+}
+
+/// Under which name the open page is remembered.
+priv fn key_of(s: State) -> str {
+    match s.page {
+        .Now => ""
+        .Home => "home:${s.range}"
+        // No address starts like this.
+        .Search => "search:${s.asked}"
+        .List { list } => list.uri.clone()
     }
+}
+
+/// Shows the page as it was, and says from when that is. `.None` when it is not known.
+priv fn recall(mut s: State, key: str) -> Option<u64> {
+    for k in s.known {
+        if k.key != key { continue }
+        let (at_ms, found) = (k.at_ms, k.found.clone())
+        // A link knew less than what the page has learned since.
+        s.page = k.page.clone()
+        show(mut s, found)
+        return .Some(at_ms)
+    }
+    .None
+}
+
+/// Takes in what a page of cards shows, and remembers it.
+priv fn add_found(mut s: State, move found: core.music.Found) {
+    let key = key_of(s)
+    s.known.retain { k => k.key != key }
+    if s.known.len() == KNOWN_MAX { let _ = s.known.try_remove(0) }
+    s.known.push(Known { page: s.page.clone(), key, at_ms: s.now_ms, found: found.clone() })
     show(mut s, found)
+}
+
+/// Fills in what a link did not know.
+priv fn add_about(mut s: State, move list: core.music.Collection) {
+    if !(s.page is .List { list: open }) || open.uri != list.uri { return }
+    s.page = .List { list }
 }
 
 priv fn show(mut s: State, move found: core.music.Found) {

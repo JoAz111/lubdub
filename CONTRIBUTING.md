@@ -51,7 +51,8 @@ Measure before swapping our code for theirs: `docs/architecture.md` lists what w
 - Prefer one random test over ten examples: `verify.property`, with `t.draw<T>()`.
 - A new page goes into `app/view/lint_tests.blood`, where Blood checks its layout and contrast.
 - Tests do not see the picture. After any change to drawing or to `main`, look at one:
-  `blood run --release app.main -- --demo --shot FILE`.
+  `blood run --release app.main -- --demo --shot FILE`, with `--open spotify:album:1` for another
+  page. It opens no window.
 
 ## Work
 

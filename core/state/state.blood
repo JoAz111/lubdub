@@ -42,6 +42,9 @@ pub enum Msg {
     Retry
     /// What plays and what comes next, instead of a list.
     ShowNow
+    ShowHome
+    /// How far back the favourites on the first page go.
+    Since { range: Range }
     /// Goes to the field for the search.
     Find
     SearchText { text: str }
@@ -84,6 +87,8 @@ pub enum Effect {
     LoadLibrary
     /// `keep` saves the songs for the next start. Only for lists in the library.
     LoadTracks { visit: u64, list: core.music.Collection, keep: bool }
+    /// What the listener played last, and most.
+    LoadHome { visit: u64, range: Range }
     /// An artist's albums and best known songs.
     LoadArtist { visit: u64, artist: core.music.Collection }
     Search { visit: u64, text: str }
@@ -105,6 +110,10 @@ pub enum News {
     /// Songs of a list, from `offset` on. 0 replaces what was there.
     Tracks { visit: u64, offset: u64, tracks: Vec<core.music.Track>, more: bool }
     Found { visit: u64, found: core.music.Found }
+    /// More about the list that is open. A link knows little more than its name.
+    About { visit: u64, list: core.music.Collection }
+    /// Other albums by the artist of the open one.
+    More { visit: u64, albums: Vec<core.music.Collection> }
     LoadFailed { visit: u64 }
     /// There is no such cover, or it did not come.
     NoCover { art: core.music.Art }
@@ -122,13 +131,20 @@ pub enum News {
 
 @derive(Copy, Eq, Show) pub enum Load { Waiting, Ready, Failed }
 
+@derive(Copy, Eq, Show, std.Draw) pub enum Range { Month, HalfYear, Year }
+
 @derive(Eq, Show)
 pub enum Page {
+    /// What the listener played last, and most.
+    Home
     /// What plays and what comes next.
     Now
     Search
     List { list: core.music.Collection }
 }
+
+/// What a page showed, so that going back asks nobody.
+pub struct Known { pub page: Page, pub key: str, pub at_ms: u64, pub found: core.music.Found }
 
 pub struct State {
     pub now_ms: u64 = 0
@@ -140,7 +156,8 @@ pub struct State {
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
-    pub page: Page = .Now
+    pub page: Page = .Home
+    pub range: Range = .Month
     /// The pages before this one, the last one at the end.
     pub history: Vec<Page> = []
     /// What the field for the search holds.
@@ -149,14 +166,13 @@ pub struct State {
     pub asked: str = ""
     /// When to search, unless more letters come first.
     pub search_by_ms: Option<u64> = .None
-    /// The last searches and what they found, so that going back asks nobody.
-    pub known: Vec<(str, core.music.Found)> = []
-    /// What the open page shows besides [[tracks]]: from a search or an artist.
+    /// The last searches, artists and first pages, the newest at the end.
+    pub known: Vec<Known> = []
+    /// What the open page shows besides [[tracks]]. On the first page, `albums` is whatever was
+    /// played last.
     pub albums: Vec<core.music.Collection> = []
     pub artists: Vec<core.music.Collection> = []
     pub playlists: Vec<core.music.Collection> = []
-    /// Whether the listener picked the page. Until then the first list opens by itself.
-    pub chose: bool = false
     /// Counts the pages opened, so that a late answer for an earlier one is recognized.
     pub visit: u64 = 0
     pub tracks: Vec<core.music.Track> = []
@@ -199,7 +215,7 @@ pub fn State.open(s: State) -> str { if s.page is .List { list } { list.uri.clon
 pub fn State.has_cards(s: State) -> bool {
     match s.page {
         .Now => false
-        .Search => true
+        .Home | .Search => true
         .List { list } => list.kind() is .Artist
     }
 }

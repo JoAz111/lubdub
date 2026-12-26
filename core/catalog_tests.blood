@@ -15,8 +15,8 @@ test "a page keeps what can be played and counts what was sent" {
     let page = tracks(ROWS.replace(r#","track":true_"#, ""))?
     assert page.sent == 4 && page.total == 4 && page.items.len() == 2
     let a = page.items[0]
-    assert a.artist == "One, Two" && a.album == "Rec" && a.art == "300"
-    assert page.items[1].album == "Show" && page.items[1].art == "own"
+    assert core.music.names(a.artists) == "One, Two" && a.album.name == "Rec" && a.art == "300"
+    assert page.items[1].album.name == "Show" && page.items[1].art == "own"
 }
 
 test "liked songs come under another name" {
@@ -41,9 +41,39 @@ test "a search brings songs and three kinds of lists" {
         "playlists":{"items":[null,{"uri":"spotify:playlist:d","name":"D"}]}}"#)?
     assert (all.tracks.len(), all.artists.len(), all.playlists.len()) == (1, 1, 1)
     let b = all.albums[0]
-    assert b.by == "One" && b.kind() is .Album && !b.version.is_empty()
+    assert core.music.names(b.by) == "One" && b.kind() is .Album && !b.version.is_empty()
     let page = album_tracks(r#"{"items":[{"uri":"t","name":"T"}],"total":9}"#, b)?
-    assert page.items[0].album == "B" && page.total == 9
+    assert page.items[0].album == core.music.Link { uri: b.uri.clone(), name: "B" }
+    assert page.total == 9
+}
+
+test "an album opened by itself brings its label, its year and its first songs" {
+    let json = r#"{"uri":"spotify:album:b","name":"B","label":"L","release_date":"1981-12",
+        "album_type":"single","artists":[{"uri":"spotify:artist:a","name":"A"}],
+        "tracks":{"total":60,"items":[{"uri":"spotify:track:t","name":"T"}]}}"#
+    let b = one(json) ?? core.music.Collection { uri: "" }
+    assert (b.label.clone(), b.year.clone()) == ("L", "1981") && b.group is .Single
+    assert b.by[0].uri == "spotify:artist:a"
+    let start = album_start(json, b)?
+    assert start.total == 60 && start.items[0].album.name == "B"
+}
+
+/// One song of an album, played from the list at `from`.
+priv fn played(from: str) -> str {
+    let song = r#"{"uri":"spotify:track:t","album":{"uri":"spotify:album:b"}}"#
+    "{\"track\":$song,\"context\":{\"uri\":\"$from\"}}"
+}
+
+test "what was played last shows each list once, and the liked songs by their own name" {
+    let rows = [played(from) for from in [
+        "spotify:playlist:x", "spotify:playlist:mine", "spotify:user:me:collection",
+        "spotify:playlist:mine",
+    ]]
+    let json = "{\"items\":[null,${std.text.join(rows, ",")}]}"
+    let mine: Vec<core.music.Collection> = [core.music.Collection { uri: "spotify:playlist:mine" },
+        core.music.Collection { uri: core.music.LIKED }]
+    let uris = [c.uri.clone() for c in recent(json, mine)?]
+    assert uris == ["spotify:album:b", "spotify:playlist:mine", core.music.LIKED]
 }
 
 test "nothing that arrives stops us" {
@@ -55,6 +85,7 @@ test "nothing that arrives stops us" {
         if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.draw<u8>() }
         let text = std.text.from_utf8(bytes) ?? ""
         let _ = (try tracks(text), try lists(text), try found(text))
+        let _ = (one(text), try recent(text, []), try top_songs(text))
         let _ = (device(text, "x"), reason(text))
         true
     }

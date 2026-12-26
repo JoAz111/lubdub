@@ -38,6 +38,8 @@ pub enum Trouble {
     Premium
     /// Spotify does not list our player.
     NoPlayer
+    /// The listener signed in before we asked for everything that we use now.
+    Permission
     Refused { status: u64 }
     Garbled
 }
@@ -57,6 +59,7 @@ pub fn Trouble.advice(t: Trouble) -> str {
         .NotForgotten => "Part of your account is still on this computer. Sign out once more."
         .Premium => "Spotify plays single songs only with Premium."
         .NoPlayer => "Spotify does not see the player yet. Try again in a moment."
+        .Permission => "Lubdub needs your permission for this. Sign in once more."
         .Refused { status } => "Spotify said no (error $status)."
         .Garbled => "Spotify sent something unreadable."
     }

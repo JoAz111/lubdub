@@ -167,8 +167,8 @@ pub fn show(shown: Option<core.player.Shown>) needs { Apple } {
         let facts = facts_about(info, art) ?? Things.facts(Things.facts_class()) ?? return
         put(facts, Names.content(), .Some(art))
         put(facts, Names.title(), text(s.track.title))
-        put(facts, Names.artist(), text(s.track.artist))
-        put(facts, Names.album(), text(s.track.album))
+        put(facts, Names.artist(), text(core.music.names(s.track.artists)))
+        put(facts, Names.album(), text(s.track.album.name))
         put(facts, Names.length(), seconds(s.track.duration_ms))
         put(facts, Names.elapsed(), seconds(s.anchor.position_ms))
         put(facts, Names.rate(), Things.number(Things.number_class(), s.anchor.speed))

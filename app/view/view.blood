@@ -1,6 +1,8 @@
 /// The window: the library on the left, the open collection beside it, and the player below both.
 namespace app.view
 
+/// More lines of cards than any page has.
+priv const MANY: u64 = 20
 /// White over a row that is chosen. Colors mix in linear light, where a little goes a long way.
 priv const LIT: f32 = 0.025
 priv const GLOW_H: f32 = 480.0
@@ -88,20 +90,25 @@ priv fn side_item(
     }
 }
 
-/// The way back to what plays and what comes next.
-priv fn now_item(s: core.state.State, mut v: ui.View<core.state.Msg>) {
-    let on = s.page is .Now
+/// A page of its own, above the lists.
+priv fn nav_item(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    name: str,
+    on: bool,
+    move msg: core.state.Msg,
+) {
     let paper = app.look.color(app.look.INK)
     let hit = v.style(ui.Style {
         font: ui.Font.sized(0.0, 0),
         radius: 8.0,
-        focus_for: v.scope_id().child("now").child("in").child("hit"),
+        focus_for: v.scope_id().child(key).child("in").child("hit"),
         bg: .Some(paper.with_alpha(if on { LIT } else { 0.0 })),
         hover_bg: .Some(paper.with_alpha(if on { LIT * 1.4 } else { LIT * 0.5 })),
     })
-    v.row("now", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 1.0) }) { mut v =>
         v.stack("in", ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
-            v.button_box("hit", "Now playing", .Fill, .Fill, hit, .ShowNow)
+            v.button_box("hit", name, .Fill, .Fill, hit, move msg)
             v.row(
                 "row",
                 ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) },
@@ -109,7 +116,7 @@ priv fn now_item(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 v.decorative()
                 let face = font(13.0, if on { app.look.SEMIBOLD } else { app.look.TEXT })
                 let st = ink(mut v, face, if on { app.look.INK } else { app.look.MUTED })
-                v.text("t", "Now playing", st)
+                v.text("t", name, st)
             }
         }
     }
@@ -134,7 +141,8 @@ priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             }
         }
         search_field(s, mut v)
-        now_item(s, mut v)
+        nav_item(mut v, "home", "Home", s.page is .Home, .ShowHome)
+        nav_item(mut v, "now", "Now playing", s.page is .Now, .ShowNow)
         v.row(
             "head",
             ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) },
@@ -180,9 +188,14 @@ pub fn in_sight(s: core.state.State) -> (u64, u64) {
     (top.saturating_sub(SPARE), std.num.min(top + STEP + seen + SPARE, all))
 }
 
+/// The first page keeps its place while its favourites change.
+priv fn rows_key(s: core.state.State) -> str {
+    if s.page is .Home { "home" } else { "rows${s.visit}" }
+}
+
 /// The list of songs that scrolls on the open page.
 pub fn rows_id(s: core.state.State) -> ui.Id {
-    ui.key("root").child("top").child("page").child("rows${s.visit}")
+    ui.key("root").child("top").child("page").child(rows_key(s))
 }
 
 /// How long a list takes: `46 min`, or `3 h 20 min`.
@@ -193,9 +206,14 @@ priv fn span(ms: u64) -> str {
 
 priv fn about(s: core.state.State, c: core.music.Collection) -> str {
     if c.kind() is .Artist { return "Artist" }
-    if !(s.load is .Ready) { return c.by.clone() }
-    let count = if s.tracks.len() == 1 { "1 song" } else { "${s.tracks.len()} songs" }
-    "${c.by} · $count · ${span(s.length_ms)}"
+    let facts: Vec<str> = []
+    if !c.year.is_empty() { facts.push(c.year.clone()) }
+    if s.load is .Ready {
+        facts.push(if s.tracks.len() == 1 { "1 song" } else { "${s.tracks.len()} songs" })
+        facts.push(span(s.length_ms))
+    }
+    if !c.label.is_empty() { facts.push(c.label.clone()) }
+    std.text.join(facts, " · ")
 }
 
 priv fn hero(
@@ -212,6 +230,7 @@ priv fn hero(
         }
         v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
             line(mut v, "title", c.title, room, font(40.0, app.look.BOLD), app.look.INK)
+            if !c.by.is_empty() { links(mut v, "by", c.by, room, font(15.0), 0xd4d0da) }
             line(mut v, "about", about(s, c), room, font(13.0), 0xd4d0da)
             v.spacer("gap", .Fill, .Fixed(8.0))
             let here = s.plays(c.uri)
@@ -232,6 +251,23 @@ priv fn hero(
     }
 }
 
+/// On the page of an album, where every song has the same cover.
+priv fn number(mut v: ui.View<core.state.Msg>, n: u64) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, app.look.TEXT, .Center),
+        color: .Some(app.look.color(app.look.MUTED)),
+    })
+    v.text_box("number", "$n", .Fixed(40.0), .Hug, st)
+}
+
+priv fn length(mut v: ui.View<core.state.Msg>, ms: u64) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, app.look.TEXT, .Right),
+        color: .Some(app.look.color(app.look.MUTED)),
+    })
+    v.text_box("time", core.music.clock(ms), .Fixed(48.0), .Hug, st)
+}
+
 priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
     let t = s.tracks[i]
     let now = if s.player.track is .Some(p) { p.uri == t.uri } else { false }
@@ -245,10 +281,12 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
         }
     )
     let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
-    // The album goes first when there is little room.
-    let album_w: f32 = if width > 620.0 { width * 0.3 } else { 0.0 }
-    // Less the padding, the cover, the button, the time and the four gaps.
-    let title_w = width - 24.0 - 40.0 - 32.0 - 48.0 - 4.0 * 14.0 - album_w
+    let in_album = s.page is .List { list } && list.kind() is .Album
+    // The album goes first when there is little room, and on its own page it says nothing new.
+    let album_w: f32 = if width > 620.0 && !in_album { width * 0.3 } else { 0.0 }
+    // Less the padding, the cover, the button, the time and the gaps between them.
+    let gaps: f32 = if album_w > 0.0 { 4.0 } else { 3.0 }
+    let title_w = width - 24.0 - 40.0 - 32.0 - 48.0 - gaps * 14.0 - album_w
     v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(app.look.ROW_H) }) { mut v =>
         v.on_click(.PlayRow { at: i })
         v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
@@ -256,7 +294,9 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
             "row",
             ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0) },
         ) { mut v =>
-            cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+            if in_album { number(mut v, i + 1) } else {
+                cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+            }
             v.col("names", ui.Box { w: .Fixed(title_w), gap: 2.0 }) { mut v =>
                 line(
                     mut v,
@@ -266,11 +306,11 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
                     font(14.0, if now { app.look.SEMIBOLD } else { app.look.MEDIUM }),
                     app.look.INK,
                 )
-                line(mut v, "by", t.artist, title_w, font(12.0), app.look.MUTED)
+                links(mut v, "by", t.artists, title_w, font(12.0), app.look.MUTED)
             }
             if album_w > 0.0 {
                 v.row("album", ui.Box { w: .Fixed(album_w) }) { mut v =>
-                    line(mut v, "t", t.album, album_w, font(13.0), app.look.MUTED)
+                    links(mut v, "t", [t.album.clone()], album_w, font(13.0), app.look.MUTED)
                 }
             }
             v.stack("shy", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: shy }) { mut v =>
@@ -285,13 +325,7 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
                     .Enqueue { at: i },
                 )
             }
-            let time = v.style(
-                ui.Style {
-                    font: ui.Font.aligned(12.0, app.look.TEXT, .Right),
-                    color: .Some(app.look.color(app.look.MUTED)),
-                }
-            )
-            v.text_box("time", core.music.clock(t.duration_ms), .Fixed(48.0), .Hug, time)
+            length(mut v, t.duration_ms)
         }
     }
 }
@@ -323,8 +357,8 @@ priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>
             cover(mut v, s, "art", t.art, HERO_H, app.look.RADIUS)
             v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
                 line(mut v, "title", t.title, room, font(40.0, app.look.BOLD), app.look.INK)
-                line(mut v, "by", t.artist, room, font(15.0), 0xd4d0da)
-                line(mut v, "album", t.album, room, font(13.0), 0xd4d0da)
+                links(mut v, "by", t.artists, room, font(15.0), 0xd4d0da)
+                links(mut v, "album", [t.album.clone()], room, font(13.0), 0xd4d0da)
             }
         }
         if s.upcoming.is_empty() { return }
@@ -354,13 +388,9 @@ priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.st
         cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
         v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
             line(mut v, "title", t.title, names_w, font(14.0, app.look.MEDIUM), app.look.INK)
-            line(mut v, "by", t.artist, names_w, font(12.0), app.look.MUTED)
+            links(mut v, "by", t.artists, names_w, font(12.0), app.look.MUTED)
         }
-        let time = v.style(ui.Style {
-            font: ui.Font.aligned(12.0, app.look.TEXT, .Right),
-            color: .Some(app.look.color(app.look.MUTED)),
-        })
-        v.text_box("time", core.music.clock(t.duration_ms), .Fixed(48.0), .Hug, time)
+        length(mut v, t.duration_ms)
     }
 }
 
@@ -377,6 +407,7 @@ priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             return
         }
         match s.page {
+            .Home => home_page(s, inner, mut v)
             .Now => now_page(s, inner, mut v)
             .Search => search_page(s, inner, mut v)
             .List { list } => list_page(s, list, inner, mut v)
@@ -400,7 +431,7 @@ priv fn list_page(
     mut v: ui.View<core.state.Msg>,
 ) {
     glow(app.look.color(s.covers.of(c.poster, .Large).tint), mut v)
-    v.scroll("rows${s.visit}", ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
+    v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
         hero(s, c, inner, mut v)
         if s.has_cards() { found(s, inner, mut v) } else {
             v.spacer("gap", .Fill, .Fixed(HERO_GAP))
@@ -409,6 +440,10 @@ priv fn list_page(
             for i in first..end { track_row(s, i, inner, mut v) }
             if end < s.tracks.len() {
                 v.spacer("below", .Fill, .Fixed((s.tracks.len() - end).to_f32() * app.look.ROW_H))
+            }
+            if !s.more && c.by.len() > 0 {
+                let title = "More by ${c.by[0].name}"
+                cards(s, title, s.albums, .None, MANY, inner, mut v)
             }
         }
         if list_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
@@ -456,15 +491,16 @@ priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 let .Some(t) = p.track else { return }
                 cover(mut v, s, "art", t.art, 54.0, app.look.RADIUS_SMALL)
                 v.col("names", ui.Box { w: .Fixed(wing - 66.0), gap: 3.0 }) { mut v =>
-                    line(
+                    // As everywhere, the song leads to its album.
+                    links(
                         mut v,
                         "title",
-                        t.title,
+                        [core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }],
                         wing - 66.0,
                         font(13.0, app.look.SEMIBOLD),
                         app.look.INK,
                     )
-                    line(mut v, "by", t.artist, wing - 66.0, font(12.0), app.look.MUTED)
+                    links(mut v, "by", t.artists, wing - 66.0, font(12.0), app.look.MUTED)
                 }
             }
             v.col("middle", ui.Box { w: .Fixed(middle), align: .Center, gap: 4.0 }) { mut v =>

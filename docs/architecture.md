@@ -3,10 +3,10 @@
 Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
-sign-in, playlists, saved albums, liked songs, starting a song in a list, search, artist pages, and
-the sound quality.
+sign-in, playlists, saved albums, liked songs, starting a song in a list, search, the
+first page, artist and album pages, and the sound quality.
 **Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
-**Not yet tried with one:** saved albums and artist pages.
+**Not yet tried with one:** the first page, saved albums, and artist and album pages.
 **Not built:** the media keys on Linux and Windows, and an installer.
 
 ## Goals
@@ -92,7 +92,7 @@ presses, `pages` for going from page to page and the search, `news` for answers,
 | Fact | Owner |
 |---|---|
 | Song, position, volume, shuffle, repeat, queue, quality | Soloist |
-| Playlists, Liked Songs, albums, search | Web API, shown from cache first |
+| Playlists, Liked Songs, albums, artists, search, what was played | Web API, shown from cache first |
 | Current page, selection, scroll position | `core.state` |
 
 Clicks update the screen immediately, then Soloist's next event confirms or corrects it.
@@ -155,10 +155,27 @@ Both fit behind the same service, `app.panel.Panel`, and are not built.
 
 - Search 250 ms after the last letter, or at once on Enter. Not every letter is a request.
 - Every search has a number, like a page, so an answer to an older one is dropped.
-- The last 20 answers stay in memory, so going back asks nobody.
 - Spotify sends at most ten of each kind, and no longer says what an artist is best known for. An
   artist's songs come from a search for their name.
 - Spotify keeps the songs of its own playlists to itself. The page says so, and can still play them.
+
+## Pages and links
+
+A song carries the names and addresses of its album and its artists (`core.music.Link`), so every
+name on the screen opens. The page shows at once what the link knew, and `News.About` fills in the
+rest. A name without an address is only text.
+
+- **Home:** the last 50 songs played, as the lists or albums they came from, and the favourite
+  artists and songs of 4 weeks, 6 months or a year. It is asked for again after two minutes.
+- **Artist:** their songs, and up to 50 albums, 30 singles, 10 compilations and 10 albums that they
+  appear on. Spotify sends ten at a time, so the first ten of each come first.
+- **Album:** its year, its label, and ten others by the same artist.
+
+The last 20 of these pages and searches stay in memory. Spotify has no recommendations, charts or
+top songs of an artist for apps like this one.
+
+A sign-in asks for everything that is planned, also for likes, follows and playlists, so that nobody
+has to sign in again for those. Whoever signed in before that is asked once more, on Home.
 
 ## Sound quality
 
@@ -205,7 +222,7 @@ port. A random port reduces this but doesn't remove it.
   for at all. Liked songs have none, so their length and first page are compared.
 - On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. Spotify
   limits the total number of requests, so not asking twice matters.
-- An album never changes, so a saved one is fetched once.
+- An album never changes, so the songs of a saved one are fetched once.
 - Soloist keeps its own cache of the music, of at most 1 GB.
 - Later: artwork on disk up to a fixed size, oldest removed first.
 

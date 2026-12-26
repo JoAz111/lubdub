@@ -8,7 +8,8 @@ namespace core.catalog
 pub struct Page<T> { pub items: Vec<T>, pub sent: u64 = 0, pub total: u64 = 0 }
 
 @derive(std.Json) priv struct WireImage { url: Option<str>, width: Option<u64> }
-@derive(std.Json) priv struct WireName { name: Option<str>, display_name: Option<str> }
+@derive(std.Json)
+priv struct WireName { uri: Option<str>, name: Option<str>, display_name: Option<str> }
 
 @derive(std.Json)
 priv struct WireList {
@@ -18,6 +19,11 @@ priv struct WireList {
     owner: Option<WireName>
     artists: Option<Vec<WireName>>
     snapshot_id: Option<str>
+    release_date: Option<str>
+    label: Option<str>
+    album_type: Option<str>
+    /// What it is to one artist. Only there when that artist's albums were asked for.
+    album_group: Option<str>
 }
 
 @derive(std.Json)
@@ -69,10 +75,13 @@ priv fn pick(images: Option<Vec<WireImage>>, want: u64) -> str {
     best
 }
 
-priv fn names(artists: Option<Vec<WireName>>) -> str {
-    let out: Vec<str> = []
-    for a in artists ?? [] { if a.name is .Some(n) { out.push(n.clone()) } }
-    std.text.join(out, ", ")
+priv fn links(artists: Option<Vec<WireName>>) -> Vec<core.music.Link> {
+    let out: Vec<core.music.Link> = []
+    for a in artists ?? [] {
+        let .Some(name) = a.name else { continue }
+        out.push(core.music.Link { uri: a.uri.clone() ?? "", name: name.clone() })
+    }
+    out
 }
 
 /// `.None` for a song that Spotify no longer has.
@@ -81,13 +90,20 @@ priv fn track_of(w: WireTrack) -> Option<core.music.Track> {
     let home = if w.album.is_some() { w.album.clone() } else { w.show.clone() }
     let own = pick(w.images, core.music.Size.Medium.pixels())
     let (album, art) = match home {
-        .Some(h) => (h.name.clone() ?? "", pick(h.images, core.music.Size.Medium.pixels()))
-        .None => ("", "")
+        .Some(h) => (
+            // A show is no album, so it does not open.
+            core.music.Link {
+                uri: if w.album.is_some() { h.uri.clone() ?? "" } else { "" },
+                name: h.name.clone() ?? "",
+            },
+            pick(h.images, core.music.Size.Medium.pixels()),
+        )
+        .None => (core.music.Link {}, "")
     }
     .Some(core.music.Track {
         uri,
         title: w.name.clone() ?? "Untitled",
-        artist: names(w.artists),
+        artists: links(w.artists),
         album,
         art: if art.is_empty() { own } else { art },
         duration_ms: w.duration_ms ?? 0,
@@ -111,17 +127,36 @@ pub fn tracks(json: str) -> Page<core.music.Track> fails { std.json.Bad } {
 /// An album never changes, so its songs are fetched only once.
 priv const FIXED: str = "fixed"
 
+priv fn group(name: str) -> core.music.Group {
+    match name {
+        "single" => .Single,
+        "compilation" => .Compilation,
+        "appears_on" => .AppearsOn,
+        _ => .Album,
+    }
+}
+
 /// `.None` for one that Spotify no longer has.
 priv fn collection_of(w: WireList) -> Option<core.music.Collection> {
     let c = core.music.Collection {
         uri: w.uri.clone()?,
         title: w.name.clone() ?? "Untitled",
-        by: if w.owner is .Some(o) { o.display_name.clone() ?? "" } else { names(w.artists) },
+        by: if w.owner is .Some(o) {
+            // The address of a listener opens nothing here.
+            [core.music.Link { name: o.display_name.clone() ?? "" }]
+        } else { links(w.artists) },
         art: pick(w.images, core.music.Size.Medium.pixels()),
         poster: pick(w.images, core.music.Size.Large.pixels()),
         version: w.snapshot_id.clone() ?? "",
     }
-    if c.kind() is .Album { c.version = FIXED.clone() }
+    if c.kind() is .Album {
+        c.version = FIXED.clone()
+        c.group = group(w.album_group.clone() ?? w.album_type.clone() ?? "")
+        c.label = w.label.clone() ?? ""
+        // A whole date, or only its year.
+        let date = w.release_date.clone() ?? ""
+        c.year = date[0..date.floor_char_boundary(std.num.min(date.len(), 4))].clone()
+    }
     .Some(c)
 }
 
@@ -167,12 +202,63 @@ pub fn saved_albums(json: str) -> Page<core.music.Collection> fails { std.json.B
 pub fn album_tracks(json: str, album: core.music.Collection) -> Page<core.music.Track>
     fails { std.json.Bad }
 {
-    let page = songs(std.json.decode<WireSongs>(json)?)
+    lend(songs(std.json.decode<WireSongs>(json)?), album)
+}
+
+priv fn lend(move page: Page<core.music.Track>, album: core.music.Collection)
+    -> Page<core.music.Track>
+{
     for t in mut page.items {
-        t.album = album.title.clone()
+        t.album = core.music.Link { uri: album.uri.clone(), name: album.title.clone() }
         t.art = album.art.clone()
     }
     page
+}
+
+@derive(std.Json) priv struct WireWhole { tracks: Option<WireSongs> }
+
+/// An artist or an album by itself, with all that Spotify says about it.
+pub fn one(json: str) -> Option<core.music.Collection> {
+    collection_of((try std.json.decode<WireList>(json)).ok()?)
+}
+
+/// The first songs of an album that was asked for as a whole.
+pub fn album_start(json: str, album: core.music.Collection) -> Page<core.music.Track>
+    fails { std.json.Bad }
+{
+    let wire = std.json.decode<WireWhole>(json)?
+    lend(songs(wire.tracks ?? WireSongs { items: .None, total: .None }), album)
+}
+
+@derive(std.Json) priv struct WireContext { uri: Option<str> }
+@derive(std.Json) priv struct WirePlay { track: Option<WireTrack>, context: Option<WireContext> }
+@derive(std.Json) priv struct WirePlays { items: Option<Vec<Option<WirePlay>>> }
+
+/// What was played last, the newest first and each once: the list it came from when that is one of
+/// `mine`, and otherwise the album.
+pub fn recent(json: str, mine: Vec<core.music.Collection>) -> Vec<core.music.Collection>
+    fails { std.json.Bad }
+{
+    let out: Vec<core.music.Collection> = []
+    for row in std.json.decode<WirePlays>(json)?.items ?? [] {
+        let .Some(play) = row else { continue }
+        let from = if play.context is .Some(c) { c.uri.clone() ?? "" } else { "" }
+        // Spotify calls the liked songs `spotify:user:NAME:collection`.
+        if from.ends_with(":collection") { from = core.music.LIKED.clone() }
+        let found: Option<core.music.Collection> = .None
+        for m in mine { if m.uri == from { found = .Some(m.clone()) } }
+        if found.is_none() && play.track is .Some(t) && t.album is .Some(a) {
+            found = collection_of(a)
+        }
+        let .Some(c) = found else { continue }
+        if !out.any({ o => o.uri == c.uri }) { out.push(c) }
+    }
+    out
+}
+
+/// The songs that the listener played most.
+pub fn top_songs(json: str) -> Vec<core.music.Track> fails { std.json.Bad } {
+    songs(std.json.decode<WireSongs>(json)?).items
 }
 
 pub fn found(json: str) -> core.music.Found fails { std.json.Bad } {

@@ -27,7 +27,10 @@ priv fn flaws(move s: core.state.State, name: str) -> Vec<str> {
 
 test "every page is laid out well and can be read, in every size" {
     let (s, stage) = house()
-    let all = flaws(s.clone(), "list")
+    let all = flaws(s.clone(), "home")
+    core.state.update(mut s, .Open { uri: "demo:list:0" })
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "list"))
     core.state.update(mut s, .SearchText { text: "o" })
     core.state.update(mut s, .Search)
     settle(mut s, mut stage)
@@ -35,6 +38,10 @@ test "every page is laid out well and can be read, in every size" {
     core.state.update(mut s, .Open { uri: "spotify:artist:2" })
     settle(mut s, mut stage)
     all.append_move(flaws(s.clone(), "artist"))
+    core.state.update(mut s, .Open { uri: "spotify:album:2" })
+    settle(mut s, mut stage)
+    assert s.page is .List { list } && list.kind() is .Album && s.albums.len() > 0
+    all.append_move(flaws(s.clone(), "album"))
     core.state.update(mut s, .ShowNow)
     settle(mut s, mut stage)
     all.append_move(flaws(s.clone(), "now"))

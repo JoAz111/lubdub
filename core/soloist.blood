@@ -44,9 +44,9 @@ pub enum Command {
 @derive(std.Json) priv struct WireCover { url: Option<str>, size: Option<str> }
 @derive(std.Json) priv struct WireVisual { cover: Option<Vec<WireCover>> }
 @derive(std.Json, Copy) priv struct WireLength { duration_ms: Option<u64> }
-/// An album or an artist inside a song: only its name matters.
+/// An album or an artist inside a song: only its name and address matter.
 @derive(std.Json) priv struct WireNamed { identity: Option<WireIdentity> }
-@derive(std.Json) priv struct WireRelative { decorations: Option<WireNamed> }
+@derive(std.Json) priv struct WireRelative { uri: Option<str>, decorations: Option<WireNamed> }
 @derive(std.Json) priv struct WireLink { entity: Option<WireRelative> }
 
 @derive(std.Json)
@@ -89,10 +89,13 @@ priv struct WireMessage {
     message: Option<str>
 }
 
-priv fn link_name(link: WireLink) -> str {
-    let .Some(entity) = link.entity else { return "" }
-    let .Some(d) = entity.decorations else { return "" }
-    if d.identity is .Some(i) { i.name.clone() ?? "" } else { "" }
+priv fn link_of(link: WireLink) -> core.music.Link {
+    let .Some(entity) = link.entity else { return core.music.Link {} }
+    let uri = entity.uri.clone() ?? ""
+    let name = if entity.decorations is .Some(d) && d.identity is .Some(i) {
+        i.name.clone() ?? ""
+    } else { "" }
+    core.music.Link { uri, name }
 }
 
 /// The cover to show at a few hundred points, or the best there is.
@@ -115,14 +118,12 @@ priv fn track(entity: Option<WireEntity>) -> Option<core.music.Track> {
     let t = core.music.Track { uri }
     let .Some(d) = e.decorations else { return .Some(t) }
     if d.identity is .Some(i) { t.title = i.name.clone() ?? "" }
-    if d.parent is .Some(p) { t.album = link_name(p) }
+    if d.parent is .Some(p) { t.album = link_of(p) }
     if d.creators is .Some(all) {
-        let names: Vec<str> = []
         for c in all {
-            let name = link_name(c)
-            if !name.is_empty() { names.push(name) }
+            let artist = link_of(c)
+            if !artist.name.is_empty() { t.artists.push(artist) }
         }
-        t.artist = std.text.join(names, ", ")
     }
     if d.playback is .Some(p) { t.duration_ms = p.duration_ms ?? 0 }
     t.art = cover(d.visual_identity)

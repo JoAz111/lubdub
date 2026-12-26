@@ -41,6 +41,8 @@ priv fn bar_part(a: str, b: str) -> ui.Id {
 
 test "the buttons, the seek bar and a song answer a press" {
     let (s, stage) = house()
+    core.state.update(mut s, .Open { uri: "demo:list:0" })
+    settle(mut s, mut stage)
     s.sight.h = 760.0
     let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
     let sh = ui.FakeShell {}
@@ -53,11 +55,29 @@ test "the buttons, the seek bar and a song answer a press" {
     let half = s.player.length_ms() / 2
     assert s.position() > half - 2_000 && s.position() < half + 2_000
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    press(mut w, mut s, ui.key("root").child("top").child("page").child("rows1").index(2), 0.4)
+    press(mut w, mut s, rows_id(s).index(2), 0.4)
     settle(mut s, mut stage)
     let playing = if s.player.track is .Some(t) { t.uri.clone() } else { "" }
     assert playing == s.tracks[2].uri
     assert s.player.is_playing()
+}
+
+test "a name in a row opens its artist or its album, and does not play the row" {
+    let (s, stage) = house()
+    let song = s.player.track.clone()
+    for (part, name) in [("names", "by"), ("album", "t")] {
+        core.state.update(mut s, .Open { uri: "demo:list:0" })
+        settle(mut s, mut stage)
+        let want = if part == "names" { s.tracks[2].artists[0].clone() } else {
+            s.tracks[2].album.clone()
+        }
+        let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let row = rows_id(s).index(2).child("row")
+        press(mut w, mut s, row.child(part).child(name).child("0"), 0.5)
+        assert s.open() == want.uri && s.player.track == song
+    }
 }
 
 test "the shortcut leads to the search field, and what is typed there is only a search" {
