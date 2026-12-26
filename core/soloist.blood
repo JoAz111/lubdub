@@ -68,6 +68,8 @@ priv struct WirePosition {
 @derive(std.Json) priv struct WireOptions { shuffle: Option<bool>, repeat: Option<str> }
 @derive(std.Json) priv struct WireEntry { item: Option<WireEntity> }
 
+@derive(std.Json) priv struct WireQuality { tier: Option<str>, source_bit_depth: Option<u64> }
+
 /// Every message has some of these fields.
 @derive(std.Json)
 priv struct WireMessage {
@@ -82,6 +84,7 @@ priv struct WireMessage {
     volume: Option<u64>
     options: Option<WireOptions>
     upcoming: Option<Vec<WireEntry>>
+    audio_quality: Option<WireQuality>
     command: Option<str>
     message: Option<str>
 }
@@ -135,6 +138,18 @@ priv fn status(name: Option<str>) -> core.player.Status {
     }
 }
 
+priv fn quality(q: Option<WireQuality>) -> core.player.Quality {
+    let .Some(w) = q else { return .Unknown }
+    match w.tier.clone() ?? "" {
+        "low" => .Low,
+        "normal" => .Normal,
+        "high" => .High,
+        "very_high" => .VeryHigh,
+        "lossless" => .Lossless { bits: w.source_bit_depth },
+        _ => .Unknown,
+    }
+}
+
 priv fn anchor(p: Option<WirePosition>) -> core.player.Anchor {
     let .Some(w) = p else { return core.player.Anchor {} }
     core.player.Anchor {
@@ -169,6 +184,7 @@ pub fn read(json: str) -> Event fails { std.json.Bad } {
             volume: core.player.percent(m.volume ?? 0),
             shuffle: shuffle(m.options),
             repeat: repeat(m.options),
+            quality: quality(m.audio_quality),
             active: m.is_active ?? false,
         })
         "track_changed" => .Track(track(m.item))

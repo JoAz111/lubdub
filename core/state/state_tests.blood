@@ -183,6 +183,57 @@ test "a long list arrives in parts, and a gap adds nothing" {
     assert s.tracks.len() == 1 && !s.more && s.length_ms == 200_000
 }
 
+priv fn searches(mut s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.take(mut s.outbox) { if e is .Search { text, .. } { out.push(text.clone()) } }
+    out
+}
+
+test "a search waits for the last letter, and what it found is kept" {
+    let s = State { account: .SignedIn }
+    for text in ["a", "ad", "ada "] {
+        update(mut s, .SearchText { text: text.clone() })
+        s.now_ms += TYPING_MS - 1
+        update(mut s, .Tick)
+    }
+    assert searches(mut s).is_empty() && s.rest_ms() == .Some(20)
+    s.now_ms += 1
+    update(mut s, .Tick)
+    assert searches(mut s) == ["ada"] && s.rest_ms().is_none()
+    let found = core.music.Found {
+        tracks: [song("x"), song("y")], albums: [list("spotify:album:b")] }
+    let visit = s.visit
+    // Typed on meanwhile: the answer still belongs to what was asked.
+    update(mut s, .SearchText { text: "adam" })
+    receive(mut s, .Found { visit, found })
+    assert s.tracks.len() == 2 && s.albums.len() == 1
+    s.sound = .Ready
+    update(mut s, .PlayRow { at: 1 })
+    assert s.outbox == [Effect.PlayThese { uris: ["y"] }]
+    // Into an album and back again, without asking twice.
+    update(mut s, .Open { uri: "spotify:album:b" })
+    assert s.open() == "spotify:album:b" && s.tracks.is_empty() && s.albums.is_empty()
+    s.query = "ada"
+    s.outbox = []
+    update(mut s, .Back)
+    assert s.page is .Search && s.tracks.len() == 2 && s.outbox.is_empty()
+    update(mut s, .Back)
+    assert s.page is .Now && s.history.is_empty()
+}
+
+test "a late answer to an older search is dropped" {
+    let s = State { account: .SignedIn }
+    update(mut s, .SearchText { text: "a" })
+    update(mut s, .Search)
+    let old = s.visit
+    update(mut s, .SearchText { text: "b" })
+    update(mut s, .Search)
+    receive(mut s, .Found { visit: old, found: core.music.Found { tracks: [song("x")] } })
+    assert s.tracks.is_empty() && s.load is .Waiting
+    update(mut s, .SearchText { text: "" })
+    assert s.search_by_ms.is_none() && s.outbox.len() == 2
+}
+
 test "signing in asks for the client ID once, and signing out leaves nothing behind" {
     let s = State { account: .NeedsId }
     update(mut s, .Account(.SignIn))
@@ -204,7 +255,7 @@ test "signing in asks for the client ID once, and signing out leaves nothing beh
     receive(mut s, .Library { items: [list("mine")] })
     let visit = s.visit
     receive(mut s, .Tracks { visit, offset: 0, tracks: [song("x")], more: false })
-    assert s.open == "mine" && s.tracks.len() == 1
+    assert s.open() == "mine" && s.tracks.len() == 1
     receive(mut s, .Trouble(.Expired))
     assert s.account is .SignedOut && s.library.is_empty() && s.tracks.is_empty()
     assert s.trouble == .Some(core.account.Trouble.Expired)
@@ -218,6 +269,7 @@ priv fn any_news(mut t: std.Tape, visit: u64) -> News {
             .Tracks { visit: page, offset: if more { 0 } else { offset % 8 }, tracks, more }
         }
         .LoadFailed { .. } => .LoadFailed { visit: page }
+        .Found { found, .. } => .Found { visit: page, found }
         other => other
     }
 }

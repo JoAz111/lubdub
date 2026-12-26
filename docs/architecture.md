@@ -3,9 +3,11 @@
 Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
-sign-in, playlists, liked songs, and starting a song in a list.
+sign-in, playlists, saved albums, liked songs, starting a song in a list, search, artist pages, and
+the sound quality.
 **Tried with a real account:** pairing, playing, covers, sign-in and the library.
-**Not built:** search, saved albums, media keys and an installer.
+**Not yet tried with one:** search, saved albums and artist pages.
+**Not built:** media keys and an installer.
 
 ## Goals
 
@@ -72,7 +74,7 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.Vault` | A service: the refresh token, in the system's own store | Hold anything else | Built, not on Windows |
 | `app.signin` | One sign-in, from Spotify's page back to us | Keep the token | Built |
 | `app.session` | Tokens, their renewal, and breaks that Spotify wants | Know about lists | Built |
-| `app.library` | Playlists, liked songs, paging, starting a song | Decide what is playing | Built |
+| `app.library` | Playlists, albums, liked songs, search, artists, paging, starting a song | Decide what is playing | Built |
 | `app.shelf` | The lists as files, for the next start | Hold secrets | Built |
 
 `app` is one package in five folders: `view` for what is drawn, `soloist` for the player process,
@@ -80,7 +82,7 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 covers and wake-ups, and `platform`. Tests sit beside what they test. The folders only sort the
 files. A module keeps its short name, as Blood's style guide has it.
 In `core`, only the state is large enough for a folder: `state` for what there is, `update` for
-presses, `news` for answers, and `covers`.
+presses, `pages` for going from page to page and the search, `news` for answers, and `covers`.
 
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
@@ -136,6 +138,20 @@ run Lubdub have the same name, and the first one listed gets the song.
 Liked songs are no list that the Web API can start, so it gets up to 100 songs from the pressed one
 on. Soloist can't tell that they came from there, so `core.state` remembers it.
 
+## Search
+
+- Search 250 ms after the last letter, or at once on Enter. Not every letter is a request.
+- Every search has a number, like a page, so an answer to an older one is dropped.
+- The last 20 answers stay in memory, so going back asks nobody.
+- Spotify sends at most ten of each kind, and no longer says what an artist is best known for. An
+  artist's songs come from a search for their name.
+- Spotify keeps the songs of its own playlists to itself. The page says so, and can still play them.
+
+## Sound quality
+
+Soloist says which quality it plays, and the bar shows it. It has no command to choose one, so there
+is no setting for it.
+
 ## Soloist
 
 - Lubdub downloads it from Spotify on the user's computer. Never commit or redistribute it.
@@ -176,12 +192,14 @@ port. A random port reduces this but doesn't remove it.
   for at all. Liked songs have none, so their length and first page are compared.
 - On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. Spotify
   limits the total number of requests, so not asking twice matters.
+- An album never changes, so a saved one is fetched once.
+- Soloist keeps its own cache of the music, of at most 1 GB.
 - Later: artwork on disk up to a fixed size, oldest removed first.
 
 ## Artwork
 
 1. Only covers in sight are fetched, at most 32 at once, so a fast scroll leaves no long line.
-2. Decode and resize off the UI thread: 108 pixels for a row, 400 for the head of a page.
+2. Decode and resize off the UI thread: 108 pixels for a row, 300 for a card, 400 for the head of a page.
 3. Keep at most 800 on the graphics processor, and release those out of view the longest.
 4. Pick a background colour and darken it until white text has a contrast of at least 4.5.
 
@@ -269,4 +287,4 @@ The window shows and controls what Soloist plays. It passes when:
 **2. Your library.** Done. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
 playlist.
 
-**3. Everyday use.** Search, the queue, the cache, an app icon and an installer.
+**3. Everyday use.** Search is done. Then media keys, the queue, the cache, an app icon and an installer.

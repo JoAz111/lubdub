@@ -16,6 +16,7 @@ priv struct WireList {
     name: Option<str>
     images: Option<Vec<WireImage>>
     owner: Option<WireName>
+    artists: Option<Vec<WireName>>
     snapshot_id: Option<str>
 }
 
@@ -35,6 +36,18 @@ priv struct WireTrack {
 @derive(std.Json) priv struct WireRow { item: Option<WireTrack>, track: Option<WireTrack> }
 @derive(std.Json) priv struct WireRows { items: Option<Vec<Option<WireRow>>>, total: Option<u64> }
 @derive(std.Json) priv struct WireLists { items: Option<Vec<Option<WireList>>>, total: Option<u64> }
+@derive(std.Json) priv struct WireSaved { album: Option<WireList> }
+@derive(std.Json)
+priv struct WireAlbums { items: Option<Vec<Option<WireSaved>>>, total: Option<u64> }
+@derive(std.Json)
+priv struct WireSongs { items: Option<Vec<Option<WireTrack>>>, total: Option<u64> }
+@derive(std.Json)
+priv struct WireFound {
+    tracks: Option<WireSongs>
+    albums: Option<WireLists>
+    artists: Option<WireLists>
+    playlists: Option<WireLists>
+}
 @derive(std.Json) priv struct WireDevice { id: Option<str>, name: Option<str> }
 @derive(std.Json) priv struct WireDevices { devices: Option<Vec<WireDevice>> }
 @derive(std.Json) priv struct WireWhy { reason: Option<str> }
@@ -66,9 +79,9 @@ priv fn names(artists: Option<Vec<WireName>>) -> str {
 priv fn track_of(w: WireTrack) -> Option<core.music.Track> {
     let uri = w.uri.clone()?
     let home = if w.album.is_some() { w.album.clone() } else { w.show.clone() }
-    let own = pick(w.images, core.music.Size.Small.pixels())
+    let own = pick(w.images, core.music.Size.Medium.pixels())
     let (album, art) = match home {
-        .Some(h) => (h.name.clone() ?? "", pick(h.images, core.music.Size.Small.pixels()))
+        .Some(h) => (h.name.clone() ?? "", pick(h.images, core.music.Size.Medium.pixels()))
         .None => ("", "")
     }
     .Some(core.music.Track {
@@ -95,24 +108,81 @@ pub fn tracks(json: str) -> Page<core.music.Track> fails { std.json.Bad } {
     Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
 }
 
-/// A page of the listener's playlists.
-pub fn playlists(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
-    let wire = std.json.decode<WireLists>(json)?
+/// An album never changes, so its songs are fetched only once.
+priv const FIXED: str = "fixed"
+
+/// `.None` for one that Spotify no longer has.
+priv fn collection_of(w: WireList) -> Option<core.music.Collection> {
+    let c = core.music.Collection {
+        uri: w.uri.clone()?,
+        title: w.name.clone() ?? "Untitled",
+        by: if w.owner is .Some(o) { o.display_name.clone() ?? "" } else { names(w.artists) },
+        art: pick(w.images, core.music.Size.Medium.pixels()),
+        poster: pick(w.images, core.music.Size.Large.pixels()),
+        version: w.snapshot_id.clone() ?? "",
+    }
+    if c.kind() is .Album { c.version = FIXED.clone() }
+    .Some(c)
+}
+
+priv fn collections(wire: WireLists) -> Page<core.music.Collection> {
     let rows = wire.items ?? []
     let items: Vec<core.music.Collection> = []
     for row in rows {
         let .Some(w) = row else { continue }
-        let .Some(uri) = w.uri.clone() else { continue }
-        items.push(core.music.Collection {
-            uri,
-            title: w.name.clone() ?? "Untitled",
-            by: if w.owner is .Some(o) { o.display_name.clone() ?? "" } else { "" },
-            art: pick(w.images, core.music.Size.Small.pixels()),
-            poster: pick(w.images, core.music.Size.Large.pixels()),
-            version: w.snapshot_id.clone() ?? "",
-        })
+        if collection_of(w) is .Some(c) { items.push(c) }
     }
     Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
+}
+
+priv fn songs(wire: WireSongs) -> Page<core.music.Track> {
+    let rows = wire.items ?? []
+    let items: Vec<core.music.Track> = []
+    for row in rows {
+        let .Some(w) = row else { continue }
+        if track_of(w) is .Some(t) { items.push(t) }
+    }
+    Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
+}
+
+/// A page of the listener's playlists, or of an artist's albums.
+pub fn lists(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
+    collections(std.json.decode<WireLists>(json)?)
+}
+
+/// A page of the albums that the listener saved.
+pub fn saved_albums(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
+    let wire = std.json.decode<WireAlbums>(json)?
+    let rows = wire.items ?? []
+    let items: Vec<core.music.Collection> = []
+    for row in rows {
+        let .Some(saved) = row else { continue }
+        let .Some(w) = saved.album else { continue }
+        if collection_of(w) is .Some(c) { items.push(c) }
+    }
+    Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
+}
+
+/// A page of `album`. Its songs do not say where they are from, so it lends them that.
+pub fn album_tracks(json: str, album: core.music.Collection) -> Page<core.music.Track>
+    fails { std.json.Bad }
+{
+    let page = songs(std.json.decode<WireSongs>(json)?)
+    for t in mut page.items {
+        t.album = album.title.clone()
+        t.art = album.art.clone()
+    }
+    page
+}
+
+pub fn found(json: str) -> core.music.Found fails { std.json.Bad } {
+    let wire = std.json.decode<WireFound>(json)?
+    let out = core.music.Found {}
+    if wire.tracks is .Some(w) { out.tracks = songs(w).items }
+    if wire.albums is .Some(w) { out.albums = collections(w).items }
+    if wire.artists is .Some(w) { out.artists = collections(w).items }
+    if wire.playlists is .Some(w) { out.playlists = collections(w).items }
+    out
 }
 
 /// The number that the Web API gives to the device called `name`.

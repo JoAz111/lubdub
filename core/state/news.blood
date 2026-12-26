@@ -47,16 +47,19 @@ pub fn receive(mut s: State, move news: News) {
         .Soloist(event) => hear(mut s, event)
         .Library { items } => {
             s.library = items
-            if !s.chose && s.open.is_empty() && s.library.len() > 0 {
-                let first = s.library[0].uri.clone()
+            if !s.chose && s.page is .Now && s.library.len() > 0 {
+                let first = s.library[0].clone()
                 open(mut s, first)
+                // The listener came from nowhere, so there is no way back.
+                s.history = []
             }
         }
         .Tracks { visit, offset, tracks, more } => {
             if visit == s.visit { add_tracks(mut s, offset, tracks, more) }
         }
-        // Songs that are already here stay.
+        .Found { visit, found } => if visit == s.visit { add_found(mut s, found) }
         .Sound(sound) => set_sound(mut s, sound)
+        // Songs that are already here stay.
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
         .NoCover { art } => s.covers.lose(art)
         .Account(account) => set_account(mut s, account)

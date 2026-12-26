@@ -5,6 +5,7 @@ priv fn on(
     move msg: core.state.Msg,
     move cmds: ui.Cmds<core.state.Msg>,
 ) -> ui.Cmds<core.state.Msg> {
+    if msg is .Find { cmds.focus(search_id()) }
     core.state.update(mut s, msg)
     cmds
 }
@@ -59,6 +60,23 @@ test "the buttons, the seek bar and a song answer a press" {
     assert s.player.is_playing()
 }
 
+test "the shortcut leads to the search field, and what is typed there is only a search" {
+    let (s, stage) = house()
+    assert s.history.is_empty()
+    let w = ui.Scene.open<core.state.Msg>(1024, 860.0, 540.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let find = ui.Mods { cmd: true }
+    w.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: find }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == search_id() && s.page is .Search
+    for text in ["rooms", " "] { w.input_with(mut s, .Commit { text: text.clone() }, draw, on) }
+    assert s.query == "rooms " && s.player.is_playing()
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    settle(mut s, mut stage)
+    assert s.albums.len() == 1 && s.tracks.len() > 0
+}
+
 test "white text can be read on the color of every cover" {
     for i in 0..9u64 {
         let tint = app.look.tint(app.demo.paint("demo:$i"))
@@ -71,8 +89,7 @@ test "white text can be read on the color of every cover" {
 test "a list of ten thousand songs describes only what is in sight, from top to end" {
     let s = core.state.State {
         sound: .Ready, visit: 1, load: .Ready, sight: core.state.Sight { h: 760.0 } }
-    s.library = [core.music.Collection { uri: "l", title: "Long" }]
-    s.open = "l"
+    s.page = .List { list: core.music.Collection { uri: "l", title: "Long" } }
     for i in 0..10_000u64 { s.tracks.push(core.music.Track { uri: "$i", title: "$i" }) }
     let bottom = ROWS_TOP + 10_000.0 * app.look.ROW_H
     for y in [0.0f32, 3_000.0, 250_000.0, bottom - 600.0] {

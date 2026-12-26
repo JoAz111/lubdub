@@ -42,6 +42,14 @@ pub enum Msg {
     Retry
     /// What plays and what comes next, instead of a list.
     ShowNow
+    /// Goes to the field for the search.
+    Find
+    SearchText { text: str }
+    /// Searches now, without waiting for more letters.
+    Search
+    Back
+    /// Plays the open page from its start, without knowing its songs.
+    PlayAll
     Account(AccountMsg)
 }
 
@@ -74,7 +82,11 @@ pub enum Effect {
     StopSignIn
     SignOut
     LoadLibrary
-    LoadTracks { visit: u64, list: core.music.Collection }
+    /// `keep` saves the songs for the next start. Only for lists in the library.
+    LoadTracks { visit: u64, list: core.music.Collection, keep: bool }
+    /// An artist's albums and best known songs.
+    LoadArtist { visit: u64, artist: core.music.Collection }
+    Search { visit: u64, text: str }
     LoadCover { art: core.music.Art }
     /// Starts Soloist, and downloads it first when it is missing.
     StartSound
@@ -90,6 +102,7 @@ pub enum News {
     Library { items: Vec<core.music.Collection> }
     /// Songs of a list, from `offset` on. 0 replaces what was there.
     Tracks { visit: u64, offset: u64, tracks: Vec<core.music.Track>, more: bool }
+    Found { visit: u64, found: core.music.Found }
     LoadFailed { visit: u64 }
     /// There is no such cover, or it did not come.
     NoCover { art: core.music.Art }
@@ -105,6 +118,14 @@ pub enum News {
 
 @derive(Copy, Eq, Show) pub enum Load { Waiting, Ready, Failed }
 
+@derive(Eq, Show)
+pub enum Page {
+    /// What plays and what comes next.
+    Now
+    Search
+    List { list: core.music.Collection }
+}
+
 pub struct State {
     pub now_ms: u64 = 0
     pub sound: core.sound.Sound = .Starting
@@ -115,8 +136,21 @@ pub struct State {
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
-    /// Address of the open collection.
-    pub open: str = ""
+    pub page: Page = .Now
+    /// The pages before this one, the last one at the end.
+    pub history: Vec<Page> = []
+    /// What the field for the search holds.
+    pub query: str = ""
+    /// What the last search was for. The field may hold more by now.
+    pub asked: str = ""
+    /// When to search, unless more letters come first.
+    pub search_by_ms: Option<u64> = .None
+    /// The last searches and what they found, so that going back asks nobody.
+    pub known: Vec<(str, core.music.Found)> = []
+    /// What the open page shows besides [[tracks]]: from a search or an artist.
+    pub albums: Vec<core.music.Collection> = []
+    pub artists: Vec<core.music.Collection> = []
+    pub playlists: Vec<core.music.Collection> = []
     /// Whether the listener picked the page. Until then the first list opens by itself.
     pub chose: bool = false
     /// Counts the pages opened, so that a late answer for an earlier one is recognized.
@@ -152,9 +186,20 @@ pub fn State.start(now_ms: u64) -> State {
     s
 }
 
+/// The address of the open list, or empty.
+pub fn State.open(s: State) -> str { if s.page is .List { list } { list.uri.clone() } else { "" } }
+
+/// Whether the page is made of a few songs and cards, and not of one list.
+pub fn State.has_cards(s: State) -> bool {
+    match s.page {
+        .Now => false
+        .Search => true
+        .List { list } => list.kind() is .Artist
+    }
+}
+
 pub fn State.collection(s: State) -> Option<core.music.Collection> {
-    for c in s.library { if c.uri == s.open { return .Some(c.clone()) } }
-    .None
+    if s.page is .List { list } { .Some(list.clone()) } else { .None }
 }
 
 /// The position to show: under the hand that holds the bar, or where the song is.
@@ -164,7 +209,8 @@ pub fn State.position(s: State) -> u64 { s.scrub ?? s.player.position(s.now_ms) 
 pub fn State.plays(s: State, uri: str) -> bool {
     let context = s.player.context
     if uri != core.music.LIKED { return !uri.is_empty() && context == uri }
-    let elsewhere = ["spotify:playlist:", "spotify:album:"].any({ p => context.starts_with(p) })
+    let others = ["spotify:playlist:", "spotify:album:", "spotify:artist:"]
+    let elsewhere = others.any({ p => context.starts_with(p) })
     s.from_liked && !elsewhere
 }
 
@@ -179,6 +225,9 @@ pub fn State.rest_ms(s: State) -> Option<u64> {
     if s.confirm_by_ms is .Some(by) {
         rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
     }
+    if s.search_by_ms is .Some(by) {
+        rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
+    }
     if rest is .Some(ms) { .Some(std.num.max(ms, 20)) } else { .None }
 }
 
@@ -191,7 +240,8 @@ pub fn State.is_sound(s: State) -> bool {
     let songs_fit = s.load is .Ready || s.tracks.is_empty()
     let still = s.sound is .Ready || !s.player.is_playing()
     let full = s.outbox.len() <= OUTBOX_MAX
-    scrub_fits && songs_fit && still && full && s.covers.is_sound()
+    let short = s.history.len() <= HISTORY_MAX && s.known.len() <= KNOWN_MAX
+    scrub_fits && songs_fit && still && full && short && s.covers.is_sound()
 }
 
 /// The only way into the outbox.

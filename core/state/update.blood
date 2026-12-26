@@ -1,28 +1,6 @@
 /// What each press of the listener changes. It shows at once, and Soloist confirms it later.
 namespace core.state
 
-/// Leaves the open page for the one at `uri`, or for what plays when that is empty.
-priv fn turn_to(mut s: State, uri: str) {
-    s.open = uri.clone()
-    s.visit += 1
-    s.tracks = []
-    s.more = false
-    s.length_ms = 0
-    s.sight.y = 0.0
-    s.load = .Waiting
-}
-
-priv fn open(mut s: State, uri: str) {
-    if uri == s.open && !(s.load is .Failed) { return }
-    turn_to(mut s, uri)
-    s.asks_id = false
-    s.trouble = .None
-    match s.collection() {
-        .Some(list) => send(mut s, .LoadTracks { visit: s.visit, list })
-        .None => s.load = .Failed
-    }
-}
-
 priv fn toggle(mut s: State) {
     if !(s.sound is .Ready) { return }
     if s.player.is_playing() {
@@ -61,14 +39,15 @@ priv fn play_row(mut s: State, at: u64) {
     if !(s.sound is .Ready) { return }
     let .Some(t) = s.tracks.get_cloned(at) else { return }
     s.trouble = .None
-    s.from_liked = s.open == core.music.LIKED
-    if s.from_liked {
+    s.from_liked = s.open() == core.music.LIKED
+    // What a search found is no list that Spotify can start, and neither are the liked songs.
+    if s.from_liked || s.has_cards() {
         let uris: Vec<str> = []
         for i in at..std.num.min(s.tracks.len(), at + THESE_MAX) {
             uris.push(s.tracks[i].uri.clone())
         }
         send(mut s, .PlayThese { uris })
-    } else { send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() }) }
+    } else { send(mut s, .PlayIn { context: s.open(), track: t.uri.clone() }) }
     s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
     s.player.status = .Buffering
     s.player.track = .Some(t)
@@ -125,7 +104,10 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     // Someone else may be next.
     s.library = []
     s.chose = false
-    turn_to(mut s, "")
+    s.query = ""
+    s.known = []
+    turn_to(mut s, .Now)
+    s.history = []
 }
 
 priv fn update_account(mut s: State, move msg: AccountMsg) {
@@ -156,13 +138,16 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
 /// Shows the change at once. Soloist's next event confirms or corrects it.
 pub fn update(mut s: State, move msg: Msg) {
     match move msg {
-        .Tick => if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
-            s.confirm_by_ms = .None
-            send(mut s, .Soloist(.GetState))
+        .Tick => {
+            if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
+                s.confirm_by_ms = .None
+                send(mut s, .Soloist(.GetState))
+            }
+            if s.search_by_ms is .Some(by) && s.now_ms >= by { search(mut s) }
         }
         .Open { uri } => {
             s.chose = true
-            open(mut s, uri)
+            if find(s, uri) is .Some(list) { open(mut s, list) }
         }
         .PlayRow { at } => play_row(mut s, at)
         .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
@@ -205,7 +190,15 @@ pub fn update(mut s: State, move msg: Msg) {
         .ShowNow => {
             s.chose = true
             s.asks_id = false
-            if !s.open.is_empty() { turn_to(mut s, "") }
+            if !(s.page is .Now) { turn_to(mut s, .Now) }
+        }
+        .Find => show_search(mut s)
+        .SearchText { text } => set_query(mut s, text)
+        .Search => search(mut s)
+        .Back => go_back(mut s)
+        .PlayAll => if s.collection() is .Some(list) && !(list.kind() is .Liked) {
+            s.from_liked = false
+            press(mut s, .Play { uri: list.uri })
         }
         .Account(about) => update_account(mut s, about)
     }

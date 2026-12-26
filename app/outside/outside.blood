@@ -52,7 +52,9 @@ pub layer Outside.Live(
             .StopSignIn => library.tell(.StopSignIn)
             .SignOut => library.tell(.SignOut)
             .LoadLibrary => library.tell(.Library)
-            .LoadTracks { visit, list } => library.tell(.Tracks { visit, list })
+            .LoadTracks { visit, list, keep } => library.tell(.Tracks { visit, list, keep })
+            .LoadArtist { visit, artist } => library.tell(.Artist { visit, artist })
+            .Search { visit, text } => library.tell(.Search { visit, text })
             .StartSound => link.tell(.Start)
             .SaveKey { key } => link.tell(.SaveKey { key })
             // The address is not printed: one for a sign-in is nobody else's business.

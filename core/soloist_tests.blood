@@ -77,6 +77,7 @@ test "a snapshot is read in full" {
         volume: 65,
         shuffle: true,
         repeat: .All,
+        quality: .Lossless { bits: .Some(24) },
         active: true,
     }
     assert player.position(1_747_654_322_000) == 46_000
@@ -84,7 +85,7 @@ test "a snapshot is read in full" {
 }
 
 test "nothing loaded and a null bit depth are fine" {
-    assert read(IDLE)? == Event.State(core.player.Player {})
+    assert read(IDLE)? == Event.State(core.player.Player { quality: .High })
 }
 
 test "missing fields are fine" {

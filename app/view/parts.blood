@@ -94,8 +94,11 @@ priv fn play_button(
     }
 }
 
-/// Where the small size of a cover would no longer be sharp.
-priv const LARGE_FROM: f32 = 54.0
+/// The smallest size that is still sharp at `side` points, two pixels each.
+priv fn size_for(side: f32) -> core.music.Size {
+    if side <= 54.0 { return .Small }
+    if side <= 150.0 { .Medium } else { .Large }
+}
 
 /// A cover, whole and square. Nothing is ever drawn over it: Spotify's rules forbid that.
 priv fn cover(
@@ -106,7 +109,7 @@ priv fn cover(
     side: f32,
     radius: f32,
 ) {
-    let c = s.covers.of(url, if side > LARGE_FROM { .Large } else { .Small })
+    let c = s.covers.of(url, size_for(side))
     let empty = c.image == 0
     let box = v.style(
         ui.Style {

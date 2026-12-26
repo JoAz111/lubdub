@@ -1,0 +1,129 @@
+/// The field for the search, and pages made of a few songs and cards: what a search found, and
+/// what an artist has made.
+namespace app.view
+
+/// The field for the search, for a shortcut that goes there.
+pub fn search_id() -> ui.Id {
+    ui.key("root").child("top").child("side").child("find").child("text")
+}
+
+priv fn search_field(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    v.row("find", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        let ink = if s.query.is_empty() { app.look.MUTED } else { app.look.INK }
+        let style = v.style(ui.Style {
+            font: ui.Font.sized(13.0, app.look.TEXT),
+            radius: 8.0,
+            pad: ui.Insets.xy(10.0, 7.0),
+            color: .Some(app.look.color(ink)),
+            caret_ink: .Some(app.look.color(app.look.INK)),
+            bg: .Some(app.look.color(app.look.RAISED)),
+        })
+        v.field("text", "Search", s.query, ui.FieldSpec { h: .Fixed(32.0), style }) {
+            move text => .SearchText { text }
+        }
+        v.on_key(.Enter, ui.Mods {}, .Search)
+        v.on_key(.Escape, ui.Mods {}, .SearchText { text: "" })
+    }
+}
+
+/// How many songs come before the cards. The others follow behind them.
+priv const FIRST_SONGS: u64 = 5
+priv const CARD: f32 = 150.0
+priv const CARD_GAP: f32 = 20.0
+
+priv fn heading(mut v: ui.View<core.state.Msg>, key: str, text: str, width: f32) {
+    v.row(key, ui.Box { h: .Fixed(52.0), align: .End, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+        line(mut v, "t", text, width, font(18.0, app.look.SEMIBOLD), app.look.INK)
+    }
+}
+
+/// A cover with a name, which opens. Nothing is drawn over the cover, not even under the pointer.
+priv fn card(
+    s: core.state.State,
+    c: core.music.Collection,
+    i: u64,
+    mut v: ui.View<core.state.Msg>,
+) {
+    v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD + 50.0), gap: 4.0 }) { mut v =>
+        v.on_click(.Open { uri: c.uri.clone() })
+        cover(mut v, s, "art", c.art, CARD, app.look.RADIUS)
+        v.spacer("gap", .Fill, .Fixed(2.0))
+        line(mut v, "title", c.title, CARD, font(13.0, app.look.MEDIUM), app.look.INK)
+        line(mut v, "by", c.by, CARD, font(12.0), app.look.MUTED)
+    }
+}
+
+/// `all` side by side, on at most `rows` lines.
+priv fn cards(
+    s: core.state.State,
+    title: str,
+    all: Vec<core.music.Collection>,
+    rows: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+) {
+    if all.is_empty() { return }
+    let across = std.num.max(((width + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
+    v.col(title, ui.Box { w: .Fixed(width), h: .Hug, gap: 16.0 }) { mut v =>
+        heading(mut v, "head", title, width)
+        for row in 0..std.num.min((all.len() + across - 1) / across, rows) {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: CARD_GAP }) { mut v =>
+                for i in row * across..std.num.min((row + 1) * across, all.len()) {
+                    card(s, all[i], i, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Songs `first..end` with a line above them.
+priv fn some_songs(
+    s: core.state.State,
+    title: str,
+    first: u64,
+    end: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+) {
+    if first >= end { return }
+    heading(mut v, title, title, width)
+    for i in first..end { track_row(s, i, width, mut v) }
+}
+
+/// What the open page found. An artist's albums get as many lines as they need.
+priv fn found(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let rows: u64 = if s.page is .Search { 1 } else { 20 }
+    let first = std.num.min(s.tracks.len(), FIRST_SONGS)
+    some_songs(s, "Songs", 0, first, width, mut v)
+    cards(s, "Albums", s.albums, rows, width, mut v)
+    cards(s, "Artists", s.artists, rows, width, mut v)
+    cards(s, "Playlists", s.playlists, rows, width, mut v)
+    some_songs(s, "More songs", first, s.tracks.len(), width, mut v)
+}
+
+priv fn hint(s: core.state.State) -> Option<str> {
+    if s.query.trim().is_empty() {
+        return .Some("Type to find songs, albums, artists and playlists.")
+    }
+    match s.load {
+        .Waiting => .Some("Searching…")
+        .Failed => .Some("The search did not work.")
+        .Ready => {
+            let cards = s.albums.len() + s.artists.len() + s.playlists.len()
+            if s.tracks.len() + cards > 0 { return .None }
+            .Some("Nothing found for “${s.asked}”.")
+        }
+    }
+}
+
+priv fn search_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    v.scroll("rows${s.visit}", ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
+        if !(s.account is .SignedIn) {
+            let text = "Sign in first. The button is at the bottom left."
+            say(mut v, "sign-in", text, app.look.MUTED)
+            return
+        }
+        found(s, width, mut v)
+        if hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
+    }
+}

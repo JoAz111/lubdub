@@ -7,6 +7,8 @@ namespace app
 priv struct Options {
     @cli.Command(help: "Save the window as a PNG after two seconds, and quit")
     shot: Option<str>,
+    @cli.Command(help: "Search for this at the start")
+    find: Option<str>,
     @cli.Command(help: "How many songs each list of the demo has", default: "14")
     songs: u64,
     @cli.Command(help: "Play an invented library, without Spotify or sound")
@@ -89,6 +91,7 @@ priv fn work(
 priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost } {
     let opened_ms = now_ms()
     let s = core.state.State.start(opened_ms)
+    if o.find is .Some(text) { core.state.update(mut s, .SearchText { text: text.clone() }) }
     let bell = app.Outside.bell()
     let r = ui.app.Runner.open<ui.app.Main, core.state.Msg>()
     let code: u8 = 0
@@ -109,8 +112,9 @@ priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost
             mut s,
             { s, mut sh => shell(s, bell, o.shot.is_some(), mut sh) },
             { _, s, mut v => app.view.draw(s, mut v) },
-            { mut s, move msg, mut _cmds =>
+            { mut s, move msg, mut cmds =>
                 s.now_ms = now_ms()
+                if msg is .Find { cmds.focus(app.view.search_id()) }
                 core.state.update(mut s, msg)
             },
         )

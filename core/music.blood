@@ -4,11 +4,13 @@ namespace core.music
 /// The address of the liked songs. They are no playlist, and nothing else has this address.
 pub const LIKED: str = "spotify:collection:tracks"
 
-/// How large a cover is kept: for a row, or for the head of a page.
-@derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size { Small, Large }
+/// How large a cover is kept: for a row, for a card, or for the head of a page.
+@derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size { Small, Medium, Large }
 
 /// Enough for a sharp picture at twice the points it is drawn at.
-pub fn Size.pixels(size: Size) -> u64 { match size { .Small => 108, .Large => 400 } }
+pub fn Size.pixels(size: Size) -> u64 {
+    match size { .Small => 108, .Medium => 300, .Large => 400 }
+}
 
 /// One cover in one size.
 @derive(Eq, Hash, Show, std.Draw) pub struct Art { pub url: str, pub size: Size = .Small }
@@ -24,7 +26,7 @@ pub struct Track {
     pub duration_ms: u64 = 0
 }
 
-/// Anything that opens into tracks: a playlist, an album or the liked songs.
+/// Anything that opens: a playlist, an album, an artist or the liked songs.
 @derive(Eq, Show, std.Draw, std.Json)
 pub struct Collection {
     pub uri: str
@@ -35,6 +37,24 @@ pub struct Collection {
     pub poster: str = ""
     /// Changes with every change to the songs. Empty when Spotify does not say.
     pub version: str = ""
+}
+
+@derive(Copy, Eq, Show) pub enum Kind { Liked, Playlist, Album, Artist }
+
+pub fn Collection.kind(c: Collection) -> Kind {
+    if c.uri == LIKED { return .Liked }
+    if c.uri.starts_with("spotify:album:") { return .Album }
+    if c.uri.starts_with("spotify:artist:") { return .Artist }
+    .Playlist
+}
+
+/// What a search finds, or what an artist has made.
+@derive(Eq, Show, std.Draw)
+pub struct Found {
+    pub tracks: Vec<Track> = []
+    pub albums: Vec<Collection> = []
+    pub artists: Vec<Collection> = []
+    pub playlists: Vec<Collection> = []
 }
 
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

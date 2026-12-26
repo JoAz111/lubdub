@@ -94,21 +94,29 @@ pub fn Covers.lose(mut c: Covers, art: core.music.Art) {
     let _ = c.settle(art, Cover { load: .Failed })
 }
 
+priv fn want_cards(mut wanted: Vec<core.music.Art>, cards: Vec<core.music.Collection>) {
+    for c in cards { wanted.push(core.music.Art { url: c.art.clone(), size: .Medium }) }
+}
+
 /// Asks for the covers that can be seen, the nearest to the eye first. `rows` are the songs in
 /// sight. Call it whenever something changed: a cover that arrives makes room for the next one.
 pub fn look(mut s: State, rows: (u64, u64)) {
     let wanted: Vec<core.music.Art> = []
     if s.player.track is .Some(t) {
         wanted.push(core.music.Art { url: t.art.clone() })
-        if s.open.is_empty() { wanted.push(core.music.Art { url: t.art.clone(), size: .Large }) }
+        if s.page is .Now { wanted.push(core.music.Art { url: t.art.clone(), size: .Large }) }
     }
     if s.collection() is .Some(c) {
         wanted.push(core.music.Art { url: c.poster.clone(), size: .Large })
-        let end = std.num.min(rows.1, s.tracks.len())
-        for i in std.num.min(rows.0, end)..end {
-            wanted.push(core.music.Art { url: s.tracks[i].art.clone() })
-        }
-    } else {
+    }
+    let end = std.num.min(rows.1, s.tracks.len())
+    for i in std.num.min(rows.0, end)..end {
+        wanted.push(core.music.Art { url: s.tracks[i].art.clone() })
+    }
+    want_cards(mut wanted, s.albums)
+    want_cards(mut wanted, s.artists)
+    want_cards(mut wanted, s.playlists)
+    if s.page is .Now {
         for i in 0..std.num.min(s.upcoming.len(), UPCOMING_COVERS_MAX) {
             wanted.push(core.music.Art { url: s.upcoming[i].art.clone() })
         }

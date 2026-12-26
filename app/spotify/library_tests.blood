@@ -23,6 +23,17 @@ priv fn rows(name: str, from: u64, size: u64, total: u64) -> str {
     "{\"total\":$total,\"items\":[${std.text.join(songs, ",")}]}"
 }
 
+/// An album sends its songs bare.
+priv fn songs(from: u64, total: u64) -> str {
+    let all = ["{\"uri\":\"spotify:track:$i\"}" for i in from..std.num.min(from + 50, total)]
+    "{\"total\":$total,\"items\":[${std.text.join(all, ",")}]}"
+}
+
+priv const FOUND: str = r#"{"tracks":{"items":[
+    {"uri":"spotify:track:1","name":"One","artists":[{"name":"Ada"}]},
+    {"uri":"spotify:track:2","name":"Ada","artists":[{"name":"Someone"}]}]},
+    "artists":{"items":[{"uri":"spotify:artist:a","name":"Ada"}]}}"#
+
 priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     let path = r.url.replace(app.session.API, "")
     p.asked.push(path.clone())
@@ -44,6 +55,12 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     let parts = path.split("offset=")
     let from = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
     let body = if path.starts_with("/me/tracks") { rows("track", from, 50, p.songs) }
+        else if path.starts_with("/albums/") { songs(from, p.songs) }
+        else if path.starts_with("/me/albums") {
+            r#"{"total":1,"items":[{"album":{"uri":"spotify:album:b","name":"B"}}]}"#
+        } else if path.starts_with("/artists/") {
+            r#"{"total":30,"items":[{"uri":"spotify:album:c","name":"C"}]}"#
+        } else if path.starts_with("/search?") { FOUND.clone() }
         else if path.contains("/items?") { rows("item", from, 100, p.songs) }
         else if path.starts_with("/me/playlists") {
             let list = "{\"uri\":\"spotify:playlist:x\",\"snapshot_id\":\"${p.version}\"}"
@@ -153,9 +170,10 @@ test "a saved sign-in brings the lists, and a long one comes in parts" {
     provide { Alone } {
         let g = stage(950)
         defer g.end()
-        let news = g.does([.FindAccount, .Library, .Tracks { visit: 1, list: list("v1") }])
+        let tracks = Job.Tracks { visit: 1, list: list("v1"), keep: true }
+        let news = g.does([.FindAccount, .Library, tracks])
         assert news[0] == core.state.News.Account(.SignedIn)
-        assert news[1] is .Library { items } && items.len() == 2
+        assert news[1] is .Library { items } && items.len() == 3
         assert parts(news) == [(0, 100, true), (100, 400, true), (500, 400, true), (900, 50, false)]
         // One renewal for all of it, and the new refresh token is the one that is kept.
         g.set { mut p => assert p.renewals == 1 && p.kept == "r2" }
@@ -166,17 +184,19 @@ test "a list that did not change is not fetched again" {
     provide { Alone } {
         let g = stage(120)
         defer g.end()
-        let liked = Job.Tracks { visit: 1, list: liked() }
-        let _ = g.does([.FindAccount, .Tracks { visit: 1, list: list("v1") }, liked.clone()])
+        let liked = Job.Tracks { visit: 1, list: liked(), keep: true }
+        let tracks = Job.Tracks { visit: 1, list: list("v1"), keep: true }
+        let _ = g.does([.FindAccount, tracks, liked.clone()])
         let _ = g.asked()
-        assert parts(g.does([.Tracks { visit: 2, list: list("v1") }])) == [(0, 120, false)]
+        let again = g.does([.Tracks { visit: 2, list: list("v1"), keep: true }])
+        assert parts(again) == [(0, 120, false)]
         assert g.asked().is_empty()
         // The liked songs have no version, so their first page is compared.
         assert parts(g.does([liked.clone()])) == [(0, 120, false)]
         assert g.asked().len() == 1
         g.set { mut p => p.songs = 121 }
         assert parts(g.does([liked])) == [(0, 120, false), (0, 121, false)]
-        let changed = g.does([.Tracks { visit: 3, list: list("v2") }])
+        let changed = g.does([.Tracks { visit: 3, list: list("v2"), keep: true }])
         assert parts(changed) == [(0, 120, false), (0, 121, false)]
     }
 }
@@ -185,7 +205,7 @@ test "a refused token is renewed, a short break is sat out, and other errors are
     provide { Alone } {
         let g = stage(1)
         defer g.end()
-        let tracks = Job.Tracks { visit: 1, list: list("") }
+        let tracks = Job.Tracks { visit: 1, list: list(""), keep: true }
         g.set { mut p =>
             p.bad = 401
             p.bad_left = 1
@@ -221,7 +241,8 @@ test "signing out leaves nothing of the account on this computer" {
     provide { Alone } {
         let g = stage(1)
         defer g.end()
-        let _ = g.does([.FindAccount, .Library, .Tracks { visit: 1, list: list("v1") }])
+        let tracks = Job.Tracks { visit: 1, list: list("v1"), keep: true }
+        let _ = g.does([.FindAccount, .Library, tracks])
         assert g.does([.SignOut]) == [core.state.News.Account(.SignedOut)]
         g.set { mut p => assert p.kept.is_empty() }
         assert g.shelf.library().is_empty() && g.shelf.tracks(list("").uri).is_none()
@@ -246,5 +267,37 @@ test "a song starts on our own player, which is looked up once" {
         }
         assert g.does([song]).is_empty()
         assert g.asked() == [play.clone(), "/me/player/devices", play]
+    }
+}
+
+test "an album lends its songs its name, and is fetched once when it is kept" {
+    provide { Alone } {
+        let g = stage(70)
+        defer g.end()
+        let _ = g.does([.FindAccount])
+        let list = core.music.Collection { uri: "spotify:album:b", title: "B", version: "fixed" }
+        let passing = Job.Tracks { visit: 1, list: list.clone(), keep: false }
+        let kept = Job.Tracks { visit: 1, list, keep: true }
+        let news = g.does([passing])
+        assert parts(news) == [(0, 50, true), (50, 20, false)]
+        assert news[0] is .Tracks { tracks, .. } && tracks[0].album == "B"
+        let _ = g.does([kept.clone()])
+        let _ = g.asked()
+        assert parts(g.does([kept])) == [(0, 70, false)]
+        assert g.asked().is_empty()
+    }
+}
+
+test "a search finds songs, and an artist only their own" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let ada = core.music.Collection { uri: "spotify:artist:a", title: "Ada" }
+        let search = Job.Search { visit: 4, text: "a & b" }
+        let news = g.does([.FindAccount, search, .Artist { visit: 5, artist: ada }])
+        assert news[1] is .Found { visit: 4, found } && found.tracks.len() == 2
+        assert g.asked().any({ a => a.contains("q=a%20%26%20b") })
+        assert news[2] is .Found { visit: 5, found } && found.tracks.len() == 1
+        assert news[2] is .Found { found, .. } && found.albums.len() == 2
     }
 }

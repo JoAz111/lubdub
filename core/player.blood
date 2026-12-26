@@ -18,6 +18,31 @@ pub enum Repeat { Off, All, One }
 
 pub fn Repeat.next(r: Repeat) -> Repeat { match r { .Off => .All, .All => .One, .One => .Off } }
 
+/// How good the sound is that Spotify sends right now. It chooses, and Soloist cannot ask for more.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Quality {
+    Unknown
+    Low
+    Normal
+    High
+    VeryHigh
+    /// Every bit of the recording. The depth is 16 or 24, once Soloist knows it.
+    Lossless { bits: Option<u64> }
+}
+
+/// What the window calls it. `.None` when there is nothing to say.
+pub fn Quality.name(q: Quality) -> Option<str> {
+    match q {
+        .Unknown => .None
+        .Low => .Some("Low quality")
+        .Normal => .Some("Normal quality")
+        .High => .Some("High quality")
+        .VeryHigh => .Some("Very high quality")
+        .Lossless { bits: .Some(n) } => .Some("Lossless · $n-bit")
+        .Lossless { bits: .None } => .Some("Lossless")
+    }
+}
+
 /// A position that was true at one moment. The position now follows from it, so nobody has to ask.
 @derive(Copy, Eq, Show, std.Draw)
 pub struct Anchor {
@@ -46,6 +71,7 @@ pub struct Player {
     pub volume: Percent = 0
     pub shuffle: bool = false
     pub repeat: Repeat = .Off
+    pub quality: Quality = .Unknown
     /// Whether this Mac is the device that plays.
     pub active: bool = false
 }

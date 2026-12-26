@@ -25,12 +25,25 @@ test "liked songs come under another name" {
 }
 
 test "a playlist has a small and a large cover, or none" {
-    let page = playlists(r#"{"items":[{"uri":"p","name":"P","snapshot_id":"v1",
+    let page = lists(r#"{"items":[{"uri":"p","name":"P","snapshot_id":"v1",
         "owner":{"display_name":"Me"},"images":[{"url":"640","width":640},
         {"url":"300","width":300}]},{"uri":"q","images":null}],"total":2}"#)?
     let p = page.items[0]
     assert (p.art.clone(), p.poster.clone(), p.version.clone()) == ("300", "640", "v1")
     assert page.items[1].art.is_empty()
+}
+
+test "a search brings songs and three kinds of lists" {
+    let all = found(r#"{"tracks":{"items":[{"uri":"spotify:track:a","name":"A"},null]},
+        "albums":{"items":[
+            {"uri":"spotify:album:b","name":"B","artists":[{"name":"One"}]}]},
+        "artists":{"items":[{"uri":"spotify:artist:c","name":"C"}]},
+        "playlists":{"items":[null,{"uri":"spotify:playlist:d","name":"D"}]}}"#)?
+    assert (all.tracks.len(), all.artists.len(), all.playlists.len()) == (1, 1, 1)
+    let b = all.albums[0]
+    assert b.by == "One" && b.kind() is .Album && !b.version.is_empty()
+    let page = album_tracks(r#"{"items":[{"uri":"t","name":"T"}],"total":9}"#, b)?
+    assert page.items[0].album == "B" && page.total == 9
 }
 
 test "nothing that arrives stops us" {
@@ -41,7 +54,8 @@ test "nothing that arrives stops us" {
         bytes.truncate(t.pick(bytes.len() + 1))
         if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.draw<u8>() }
         let text = std.text.from_utf8(bytes) ?? ""
-        let _ = (try tracks(text), try playlists(text), device(text, "x"), reason(text))
+        let _ = (try tracks(text), try lists(text), try found(text))
+        let _ = (device(text, "x"), reason(text))
         true
     }
 }

@@ -1,0 +1,133 @@
+/// Going from page to page, and the search.
+namespace core.state
+
+priv const HISTORY_MAX: u64 = 50
+/// How long the listener has to stop typing before we search. Spotify limits the number of
+/// requests, so not every letter is one.
+pub const TYPING_MS: u64 = 250
+/// Spotify takes no longer ones.
+priv const QUERY_MAX: u64 = 250
+priv const KNOWN_MAX: u64 = 20
+
+priv fn find_in(
+    lists: Vec<core.music.Collection>,
+    uri: str,
+) -> Option<core.music.Collection> {
+    for c in lists { if c.uri == uri { return .Some(c.clone()) } }
+    .None
+}
+
+/// The list at `uri`, wherever the window shows it.
+priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
+    if find_in(s.library, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.albums, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.artists, uri) is .Some(c) { return .Some(c) }
+    find_in(s.playlists, uri)
+}
+
+/// Empties the page. Whatever is still on its way for it comes too late now.
+priv fn wipe(mut s: State) {
+    s.visit += 1
+    s.tracks = []
+    s.albums = []
+    s.artists = []
+    s.playlists = []
+    s.more = false
+    s.length_ms = 0
+    s.sight.y = 0.0
+    s.load = .Waiting
+    s.search_by_ms = .None
+}
+
+/// Leaves the open page for another one, with a way back.
+priv fn turn_to(mut s: State, move page: Page) {
+    if s.history.len() == HISTORY_MAX { let _ = s.history.remove(0) ?? Page.Now }
+    s.history.push(std.mem.replace(mut s.page, move page))
+    wipe(mut s)
+}
+
+/// Asks for what the open page shows.
+priv fn load(mut s: State) {
+    s.asks_id = false
+    s.trouble = .None
+    match s.page {
+        .Now => {}
+        .Search => search(mut s)
+        .List { list } => {
+            let visit = s.visit
+            let own = s.library.any({ c => c.uri == list.uri })
+            send(mut s, if list.kind() is .Artist {
+                Effect.LoadArtist { visit, artist: list.clone() }
+            } else { Effect.LoadTracks { visit, list: list.clone(), keep: own } })
+        }
+    }
+}
+
+priv fn open(mut s: State, move list: core.music.Collection) {
+    if list.uri == s.open() {
+        // Once more, only when it did not work.
+        if !(s.load is .Failed) { return }
+        wipe(mut s)
+    } else { turn_to(mut s, .List { list }) }
+    load(mut s)
+}
+
+priv fn go_back(mut s: State) {
+    if s.history.is_empty() { return }
+    s.page = s.history.pop() ?? Page.Now
+    wipe(mut s)
+    load(mut s)
+}
+
+priv fn show_search(mut s: State) {
+    s.chose = true
+    if s.page is .Search { return }
+    turn_to(mut s, .Search)
+    load(mut s)
+}
+
+priv fn set_query(mut s: State, move text: str) {
+    s.chose = true
+    s.query = text
+    s.asks_id = false
+    if !(s.page is .Search) { turn_to(mut s, .Search) }
+    if s.query.trim().is_empty() { wipe(mut s) } else {
+        s.search_by_ms = .Some(s.now_ms + TYPING_MS)
+    }
+}
+
+/// Searches for what the field holds. What the last search found stays until the answer.
+priv fn search(mut s: State) {
+    s.search_by_ms = .None
+    let text = s.query.trim()
+    if !(s.page is .Search) || text.is_empty() { return }
+    text = text[0..text.floor_char_boundary(std.num.min(text.len(), QUERY_MAX))].clone()
+    s.trouble = .None
+    s.visit += 1
+    s.asked = text.clone()
+    for (asked, found) in s.known {
+        if asked == text {
+            show(mut s, found.clone())
+            return
+        }
+    }
+    if !(s.load is .Ready) { s.load = .Waiting }
+    send(mut s, .Search { visit: s.visit, text })
+}
+
+/// Takes in what a search found, and remembers it.
+priv fn add_found(mut s: State, move found: core.music.Found) {
+    if s.page is .Search {
+        if s.known.len() == KNOWN_MAX { let _ = s.known.remove(0) ?? ("", core.music.Found {}) }
+        s.known.push((s.asked.clone(), found.clone()))
+    }
+    show(mut s, found)
+}
+
+priv fn show(mut s: State, move found: core.music.Found) {
+    let core.music.Found { tracks, albums, artists, playlists } = move found
+    s.albums = albums
+    s.artists = artists
+    s.playlists = playlists
+    add_tracks(mut s, 0, tracks, false)
+}

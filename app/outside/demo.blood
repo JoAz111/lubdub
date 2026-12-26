@@ -97,6 +97,33 @@ priv fn library() -> Vec<core.music.Collection> {
     out
 }
 
+priv fn fits(name: str, text: str) -> bool {
+    (try std.text.find_fold_from(name, text, 0)).is_ok()
+}
+
+/// Whatever has `text` in its name.
+priv fn find(text: str) -> core.music.Found {
+    let out = core.music.Found {}
+    for i in 0..TITLES.len {
+        let t = song(i)
+        if fits(t.title, text) || fits(t.artist, text) || fits(t.album, text) { out.tracks.push(t) }
+    }
+    for i in 0..RECORDS.len {
+        if fits(RECORDS[i], text) || fits(BANDS[i], text) {
+            let (uri, art) = ("spotify:album:$i", "demo:${i + 3}")
+            let (title, by) = (RECORDS[i].clone(), BANDS[i].clone())
+            out.albums.push(core.music.Collection { uri, title, by, art: art.clone(), poster: art })
+        }
+        if fits(BANDS[i], text) {
+            let (uri, art) = ("spotify:artist:$i", "demo:$i")
+            let title = BANDS[i].clone()
+            out.artists.push(core.music.Collection { uri, title, art: art.clone(), poster: art })
+        }
+    }
+    out.playlists = [c.clone() for c in library() if fits(c.title, text)]
+    out
+}
+
 pub fn Stage.new(now_ms: u64, count: u64 = 14) -> Stage {
     Stage {
         player: core.player.Player {
@@ -104,6 +131,7 @@ pub fn Stage.new(now_ms: u64, count: u64 = 14) -> Stage {
             track: .Some(song(1)),
             context: "demo:list:0",
             volume: 62,
+            quality: .Lossless { bits: .Some(24) },
             active: true,
             anchor: core.player.Anchor { position_ms: 47_000, stamp_ms: now_ms, speed: 1.0 },
         },
@@ -182,7 +210,9 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         .FindAccount | .SignIn { .. } => [.Account(.SignedIn)]
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => [.Library { items: library() }]
-        .LoadTracks { visit, list } => {
+        .Search { visit, text } => [.Found { visit, found: find(text) }]
+        .LoadArtist { visit, artist } => [.Found { visit, found: find(artist.title) }]
+        .LoadTracks { visit, list, .. } => {
             let n = number(list.uri.replace("list:", ""))
             [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
