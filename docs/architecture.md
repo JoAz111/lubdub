@@ -1,7 +1,10 @@
 # Architecture
 
-Draft 1, 26 December 2026. Based on documentation and source code. Nothing here has been
-built or run yet. Checked against Blood v0.0.23 and Soloist v2.1.0.
+Draft 2, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.0.
+
+**Built so far:** the state and its logic, Soloist's message format, a pretend player and the
+first window.
+**Not built:** anything that touches the network, your account or real sound.
 
 ## Goals
 
@@ -36,20 +39,26 @@ Windows and Linux.
 One rule holds it together: **only the UI thread changes state.** Everything else sends it
 messages.
 
+The outside sits behind two types. The state asks with an `Effect` and hears back with `News`.
+The demo and the real services answer the same ones, so the window can't tell them apart.
+
 ## Modules
 
-| Module | Does | Must not |
-|---|---|---|
-| `core` | State, messages, update logic, playback clock | Touch the network, disk or window |
-| `soloist` | Starts and watches Soloist, speaks its WebSocket protocol | Know about views |
-| `spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing |
-| `store` | Local cache of library data and artwork | Hold secrets |
-| `art` | Downloads and decodes covers, picks their colours | Upload to the GPU |
-| `mac` | Small native bridge: URLSession, media keys, Now Playing | Contain app logic |
-| `design` | Colours, type, spacing, motion, shared controls | Know about Spotify |
-| `app` | Window, views, wiring | Contain protocol details |
+| Module | Does | Must not | Status |
+|---|---|---|---|
+| `music` | Tracks, collections, the clock format | Do any I/O | Built |
+| `player` | What plays, and working out the position | Ask for the time itself | Built |
+| `app` | State, messages, update logic | Touch the network, disk or window | Built |
+| `soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built, not connected |
+| `look` | Colours, sizes, type, picking a cover's colour | Know about Spotify | Built |
+| `view` | Draws the state | Change it | First version |
+| `demo` | Pretends to be everything outside | Use the network | Built |
+| `link` | Starts and watches Soloist, holds the WebSocket | Know about views | Next |
+| `mac` | Small native bridge: wake-up pipe, URLSession, media keys, Now Playing | Contain app logic | Next |
+| `spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing | Later |
+| `store` | Local cache of library data and artwork | Hold secrets | Later |
 
-`core` has no dependency on Blood's `ui`, so its logic can be tested without a window.
+`app` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
 ## Who owns the truth
 
@@ -57,11 +66,13 @@ messages.
 |---|---|
 | Song, position, volume, shuffle, repeat, queue, quality | Soloist |
 | Playlists, Liked Songs, albums, search | Web API, shown from cache first |
-| Current page, selection, scroll position | `core` |
+| Current page, selection, scroll position | `app` |
 
 Clicks update the screen immediately, then Soloist's next event confirms or corrects it.
 Soloist's `command_result` usually means "sent", not "done", so it never counts as
-confirmation. If nothing confirms the change, ask for `get_state` and show the answer.
+confirmation. If nothing confirms the change within 1.5 seconds, ask for `get_state` once and
+show the answer. An error leads to that question only after a press. Otherwise a signed-out
+Soloist, which answers `get_state` with an error, would be asked forever.
 
 **Playback position:** Soloist sends a position, a timestamp and a speed. Work out the
 current position from those. Don't poll for it.
@@ -75,6 +86,8 @@ watches the pipe with `Shell.fd`, wakes, and drains the channel. This needs
 - Wake once per batch of messages, not once per message.
 - No repeating timers when idle. The seek bar only ticks while music plays and it's visible.
 - Every page load carries a number, so late answers for a page you left are dropped.
+- Dragging the seek bar sends one seek, on release. Dragging the volume keeps only the newest
+  value that hasn't been sent.
 
 ## Starting a song
 
@@ -124,28 +137,30 @@ port. A random port reduces this but doesn't remove it.
 1. Look in GPU images, then disk, then download.
 2. Decode and resize to the size on screen, off the UI thread.
 3. Upload a few per frame on the UI thread, and release those long out of view.
-4. Pick a background and accent colour, darkened until text is readable.
+4. Pick a background colour and darken it until white text has a contrast of at least 4.5.
 
 Spotify's design rules forbid cropping, blurring, animating or covering artwork. The glow
 uses the picked colours only. Corners are 4 or 8 points.
 
 ## Targets
 
-These are goals to measure against, not results.
+The demo numbers come from one 20-second run on the 13-inch M1 MacBook Pro, with a small invented
+library and without Soloist. They are a starting point, not a result.
 
-| | Target |
-|---|---|
-| Processor, paused and idle | Under 1% of one core |
-| Memory with a large library open | Under 200 MB |
-| Scrolling | 120 frames a second (8.3 ms each) |
-| Click to visible response | Next frame |
-| Open to usable window, with cache | Under half a second |
+| | Target | Demo |
+|---|---|---|
+| Processor, paused and idle | Under 1% of one core | Not measured |
+| Processor, playing | Under 1% of one core | About 0.45% |
+| Memory with a large library open | Under 200 MB | 76 MB, small library |
+| Scrolling | 120 frames a second (8.3 ms each) | Not measured |
+| Click to visible response | Next frame | Not measured |
+| Open to usable window, with cache | Under half a second | Not measured |
 
 ## Testing
 
 Blood lets tests swap out services, which suits this app:
 
-- Replay recorded Soloist events through `core` and check the state.
+- Replay recorded Soloist events through `app` and check the state.
 - A fake Web API covers paging, 401, 429 and out-of-order answers.
 - Views run without a window using `ui.Scene` and `ui.FakeShell`.
 - Recorded data must have account details removed before it is committed.
@@ -155,39 +170,49 @@ Blood lets tests swap out services, which suits this app:
 | # | Decision | Status |
 |---|---|---|
 | 1 | Soloist plays the audio | Agreed |
-| 2 | Pin Blood v0.0.23 | Proposed |
+| 2 | Pin Blood v0.0.23 | Done |
 | 3 | HTTPS through macOS, not Blood | Proposed |
-| 4 | Interface in Blood's `ui`, with Rune as the fallback | **Open** |
+| 4 | Interface in Blood's `ui`, not Rune | Chosen, works in the demo |
 | 5 | `bsqlite` for the cache | Proposed |
-| 6 | Name | **Open** |
+| 6 | Name. `vein` is taken by another Blood Spotify player | **Open** |
+| 7 | Our own app, not a fork | Chosen |
 
-### Decision 4: Blood `ui` or Rune
+### Decision 4: Blood `ui`, not Rune
 
-[Rune](https://github.com/anomalyco/rune) is Anomaly's native interface framework. It is
-written in Rust, is also pre-release, and has no Blood bindings that we found.
+Blood `ui` draws the window we want, and [Systol](https://github.com/AzaWoodyy/systol) shows
+that it can carry a full Spotify player. Rune would mean Rust, or two pre-release projects
+joined by hand-written C.
 
-| | Blood `ui` | Rust and Rune | Blood core with Rune interface |
-|---|---|---|---|
-| Tests Blood properly | Yes | No | Partly |
-| Languages | One, plus a native bridge | One | Two, joined through C |
-| Right-click menus | No | Yes | Yes |
-| Media keys | We write it | Built in | Built in |
-| Mac glass sidebar | Limited `frost` effect | Built in | Built in |
-| Reuse from the Spotifast fork | Ideas only | Soloist and Web API code | Little |
+What it costs: `ui` has no right-click menus, so song actions need a visible button. Media keys
+need our own native code.
 
-**Proposal:** Blood `ui`. Trying Blood is half the point, and the first milestone is cheap to
-throw away. Switch to Rust and Rune if that milestone fails. Avoid the mix: two pre-release
-projects joined by hand-written C bindings is the most work and the hardest to debug.
+### Decision 7: our own app, not a fork
 
-## Milestone 1: prove it
+| | Systole | Systol |
+|---|---|---|
+| Interface | Apple's AppKit, through untyped calls | Blood's `ui`, properly typed |
+| Checked here | About two thirds read, not built | 147 tests pass, builds, demo runs |
+| Knows what plays by | Soloist's WebSocket | Asking the Web API every 5 to 60 seconds |
+| Use to us | How it handles Soloist's odd cases | Structure, sign-in, media keys, small parts |
 
-A plain window that shows the current song. It passes when:
+Systol is the better base, but we want a different look and live updates from Soloist. Both are
+MIT, so code can be reused with its notice in `NOTICE.md`.
+
+## Milestones
+
+**0. The shell.** Done. A window with invented music that can be clicked, tested and restyled
+without an account.
+
+**1. Real sound.** The window shows and controls what Soloist plays. It passes when:
 
 1. Soloist starts, pairs and plays.
 2. The window shows song changes and can pause.
 3. A background message wakes an idle window.
-4. One signed-in Web API request works through `URLSession`.
-5. A media key works.
-6. It plays for an hour without crashing or steadily growing in memory.
+4. A media key works.
+5. It plays for an hour without crashing or steadily growing in memory.
 
-If 1 fails, the whole plan stops. If any of 2 to 6 needs changes to Blood itself, move to Rune.
+**2. Your library.** Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
+playlist. Before this is done, long lists must describe only the rows on screen. Today every row
+is drawn.
+
+**3. Everyday use.** Search, the queue, the cache, an app icon and an installer.
