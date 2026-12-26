@@ -94,6 +94,9 @@ priv fn setup(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                         "This is needed only once. The page closes by itself.",
                         app.look.MUTED,
                     )
+                    if app.platform.missing_hint() is .Some(hint) {
+                        say(mut v, "missing", hint, app.look.MUTED)
+                    }
                     word_button(mut v, "key", "Use another key", false, .ChangeKey)
                 }
                 .Stopped { why } => {

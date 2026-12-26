@@ -129,6 +129,8 @@ unique device name in the account's device list. Send `activate` first.
 - Soloist ends with Lubdub, even when Lubdub is killed: a small shell script on Mac and Linux, and
   the system itself on Windows.
 - One Lubdub at a time holds a lock on the player.
+- On a Mac, Soloist can be found only if the app that started Lubdub may use the local network. macOS
+  gives no error, so the pairing page says it. A packaged Lubdub will ask for itself.
 
 **Known risk:** the WebSocket has no password and doesn't check where connections come from.
 Other programs on the computer, and possibly web pages, could control playback if they find the
