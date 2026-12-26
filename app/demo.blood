@@ -167,7 +167,7 @@ priv fn Stage.obey(mut g: Stage, c: core.soloist.Command, now_ms: u64) -> Vec<co
     [g.snapshot(), .Soloist(.Queue { upcoming: g.queue.clone() })]
 }
 
-/// Carries out one effect. Covers are not here, since pixels go to the window and not to the state.
+/// Carries out one effect, except a cover, which is no news.
 pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec<core.state.News> {
     match effect {
         .Soloist(c) => g.obey(c, now_ms)
@@ -182,7 +182,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             let n = number(uri.replace("list:", ""))
             [.Tracks { visit, tracks: songs(n * 2, g.songs) }]
         }
-        .LoadCover { .. } => []
+        .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
+        .LoadCover { .. } | .OpenKeyPage => []
     }
 }
 
@@ -211,4 +212,34 @@ pub fn paint(url: str) -> Vec<u8> {
         }
     }
     out
+}
+
+priv struct Pretended { stage: Stage, out: Vec<app.Parcel> = [] }
+
+priv fn pretend(now_ms: u64, count: u64) -> Shared<Mutex<Pretended>> {
+    Shared.new_mutex(Pretended { stage: Stage.new(now_ms, count) })
+}
+
+priv fn drop(move all: Shared<Mutex<Pretended>>) { Shared.release_mutex(move all) }
+
+/// The invented outside. It answers at once, so nothing has to wake the window.
+pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside {
+    let all: Shared<Mutex<Pretended>> = pretend(now_ms, count)
+    defer drop(move all)
+    fn ask(move effect: core.state.Effect, now_ms: u64) {
+        all.with_mutex { mut p =>
+            if effect is .LoadCover { url } {
+                let (w, h) = (SIDE.to_u32(), SIDE.to_u32())
+                p.out.push(.Picture { url: url.clone(), w, h, pixels: paint(url) })
+            }
+            for news in p.stage.answer(effect, now_ms) { p.out.push(.News(news.clone())) }
+        }
+    }
+    fn collect(now_ms: u64) -> Vec<app.Parcel> {
+        all.with_mutex { mut p =>
+            for news in p.stage.advance(now_ms) { p.out.push(.News(news.clone())) }
+            std.mem.take(mut p.out)
+        }
+    }
+    fn bell() -> Option<i32> { .None }
 }

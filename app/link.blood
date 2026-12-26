@@ -1,0 +1,383 @@
+/// Keeps Soloist running and talks to it. One thread does all of it. It sleeps until the window
+/// or Soloist has something to say.
+namespace app.link
+
+/// The name that Spotify's apps show for this computer.
+pub const NAME: str = "Lubdub"
+pub const KEY_PAGE: str = "https://developer.spotify.com/dashboard/soloist"
+
+priv const ORDERS_MAX: u64 = 256
+priv const WINDOW: std.sys.Token = std.sys.Token { raw: 1 }
+priv const SOLOIST: std.sys.Token = std.sys.Token { raw: 2 }
+/// What keeping Soloist takes.
+priv bundle Tools = {
+    app.Mail,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Stdio,
+}
+/// What Soloist ends with 90 days after it was built.
+priv const EXPIRED: u8 = 10
+priv const CACHE_MB: u64 = 1_024
+priv const NS_PER_MS: u64 = 1_000_000
+
+/// So many ends in a row, and we stop trying.
+pub const CRASHES_MAX: u64 = 5
+/// Whoever ran this long did not crash at the start, and counting begins again.
+pub const STEADY_MS: u64 = 60_000
+
+/// How long to wait after so many crashes in a row: one second, then twice as long each time.
+pub fn pause_ms(crashes: u64) -> u64 {
+    1_000 << std.num.min(crashes.saturating_sub(1), CRASHES_MAX)
+}
+
+@derive(Eq, Show)
+pub enum Order {
+    Start
+    SaveKey { key: core.sound.Key }
+    Say { command: core.soloist.Command }
+}
+
+/// Where the window leaves its orders. Linear through its fields, since threads share it.
+pub struct Desk {
+    priv orders: std.sync.Channel<Order>
+    priv waker: std.sys.Waker
+    /// Waits here for [[run]], which takes it to its own thread.
+    priv poller: Mutex<Option<std.sys.Poller>>
+}
+
+pub fn Desk.open() -> Desk needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(WINDOW)?
+    Desk {
+        orders: std.sync.Channel.new(ORDERS_MAX),
+        waker,
+        poller: Mutex.new(.Some(move poller)),
+    }
+}
+
+/// Never waits. A full desk loses the order, and the state asks what is true soon after.
+pub fn Desk.tell(d: Desk, move order: Order) {
+    let _ = d.orders.try_send(order)
+    d.waker.wake()
+}
+
+/// The window is gone: [[run]] stops Soloist and returns.
+pub fn Desk.shut(d: Desk) {
+    d.orders.close()
+    d.waker.wake()
+}
+
+pub fn Desk.release(move d: Desk) {
+    let Desk { orders, waker, poller } = move d
+    let _ = Mutex.into_inner(move poller)
+    std.sync.Channel.release(move orders)
+    std.sys.Waker.release(move waker)
+}
+
+/// The window closed while something was still going on.
+@derive(Copy, Eq, Show) priv struct Closing {}
+
+priv enum End { Told { order: Order }, Gone }
+
+priv fn tell_window(sound: core.sound.Sound) needs { app.Mail } {
+    app.Mail.post(.News(.Sound(sound)))
+}
+
+/// For what should never fail and can be lived with.
+priv fn note(e: std.sys.IoError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("lubdub: $e") }
+
+/// Sleeps until something happens, at most `ms`.
+priv fn sleep(mut poller: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, ms: Option<u64>)
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio }
+{
+    let ns: Option<u64> = if ms is .Some(n) { .Some(n * NS_PER_MS) } else { .None }
+    let failed = (try std.sys.Poll.wait(mut poller, mut events, ns)).err()
+    if failed is .Some(e) {
+        note(e)
+        // Whoever cannot wait must not spin instead.
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+
+/// The next order that is not for a running Soloist. `.None` after `ms`.
+priv fn next_order(d: Desk, mut poller: std.sys.Poller, ms: Option<u64>) -> Option<Order>
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Closing }
+{
+    let events: Vec<std.sys.PollEvent> = []
+    let began = std.sys.Clock.now()
+    // Ends: with an order, with the window, or when the time is up.
+    loop {
+        match d.orders.try_recv() {
+            .Ok(.Say { .. }) => continue
+            .Ok(order) => return .Some(order)
+            .Err(.Closed) => fail Closing {}
+            .Err(.Empty) => {}
+        }
+        let left: Option<u64> = if ms is .Some(n) {
+            let gone = (std.sys.Clock.now() - began) / NS_PER_MS
+            if gone >= n { return .None }
+            .Some(n - gone)
+        } else { .None }
+        sleep(mut poller, mut events, left)
+    }
+}
+
+/// Runs a short program, with `input` as its standard input. Says whether it went well.
+priv fn finish(d: Desk, command: std.sys.Command, input: str = "") -> bool
+    needs { std.sys.Process } fails { Closing }
+{
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false,
+    }) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.IoChild.abort(move child)
+    if !input.is_empty() && (try child.write_all(input)).is_err() { return false }
+    child.close_stdin()
+    for _ in 0..FINISH_LOOKS_MAX {
+        let end = child.wait_within(FINISH_LOOK_NS) catch { std.sys.IoError { .. } => return false }
+        if end is .Some(e) { return e == .Code { code: 0 } }
+        if d.orders.is_closed() { fail Closing {} }
+    }
+    false
+}
+
+/// Four minutes: a little more than the download may take.
+priv const FINISH_LOOKS_MAX: u64 = 2_400
+priv const FINISH_LOOK_NS: u64 = 100 * NS_PER_MS
+priv const DOWNLOAD_S: u64 = 200
+
+priv fn program(f: app.platform.Folders) -> str { "${f.data}/bin/${app.platform.program()}" }
+
+priv fn has(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Downloads Soloist from Spotify. Only a program that Spotify signed takes the place of ours.
+priv fn install(d: Desk, f: app.platform.Folders)
+    needs { app.Mail, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Closing, core.sound.Fault }
+{
+    let .Some(url) = app.platform.archive() else { fail .Unsupported }
+    tell_window(.Installing)
+    let new = "${f.data}/bin/new"
+    if has(new) && (try std.sys.Fs.remove_tree(new)).is_err() { fail .Download }
+    if (try std.sys.Fs.make_dir_all(new)).is_err() { fail .Download }
+    let archive = "$new/archive"
+    let got = "$new/${app.platform.program()}"
+    let steps: Vec<std.sys.Command> = [
+        app.platform.command("curl", [
+            "--silent", "--fail", "--proto", "=https", "--retry", "2",
+            "--max-time", "$DOWNLOAD_S", "--output", archive.clone(), "--url", url,
+        ]),
+        app.platform.command("tar", ["-xf", archive, "-C", new.clone(), app.platform.program()]),
+    ]
+    if app.platform.signature_check(got) is .Some(check) { steps.push(check) }
+    for step in steps { if !finish(d, step)? { fail .Download } }
+    if (try std.sys.Fs.rename(got, program(f))).is_err() { fail .Download }
+    std.sys.Fs.remove_tree(new) catch { e => note(e) }
+}
+
+/// Soloist keeps the key itself. It reads it from standard input, where no other program looks.
+priv fn save_key(d: Desk, f: app.platform.Folders, key: core.sound.Key)
+    needs { std.sys.Process } fails { Closing, core.sound.Fault }
+{
+    let c = app.platform.command(program(f), ["setup-api-key", "--data-dir", "${f.data}/soloist"])
+    if !finish(d, c, "${key.reveal()}\n")? { fail .Key }
+}
+
+/// Does `order`, and gives back the one that ended it.
+priv fn obey(
+    d: Desk,
+    f: app.platform.Folders,
+    mut poller: std.sys.Poller,
+    order: Order,
+) -> Option<Order>
+    needs { Tools }
+    fails { Closing, core.sound.Fault }
+{
+    if order is .SaveKey { key } {
+        if !has(program(f)) { install(d, f)? }
+        save_key(d, f, key)?
+    }
+    if !has("${f.data}/soloist/credentials/api_key") {
+        tell_window(.NeedsKey)
+        return .None
+    }
+    if !has(program(f)) { install(d, f)? }
+    let crashes: u64 = 0
+    let renewed = false
+    // Ends: with another order, with the window, or after too many crashes in a row.
+    loop {
+        tell_window(.Starting)
+        let began = std.sys.Clock.now()
+        let (end, code) = play(d, f, mut poller)?
+        if end is .Told { order: later } { return .Some(later) }
+        if code == .Some(EXPIRED) {
+            if renewed { fail .Expired }
+            install(d, f)?
+            renewed = true
+            continue
+        }
+        if (std.sys.Clock.now() - began) / NS_PER_MS >= STEADY_MS { crashes = 0 }
+        crashes += 1
+        if crashes >= CRASHES_MAX { fail .Crashing }
+        if next_order(d, mut poller, .Some(pause_ms(crashes)))? is .Some(o) { return .Some(o) }
+    }
+}
+
+/// Runs Soloist once, from start to end. Gives back its exit code when it ended by itself.
+priv fn play(d: Desk, f: app.platform.Folders, mut poller: std.sys.Poller) -> (End, Option<u8>)
+    needs { Tools }
+    fails { Closing }
+{
+    let port_file = "${f.data}/soloist/ws.port"
+    // One left by a crash leads nowhere.
+    if has(port_file) { std.sys.Fs.remove(port_file) catch { e => note(e) } }
+    let c = app.platform.guarded(program(f), [
+        "--device-name", NAME.clone(), "--data-dir", "${f.data}/soloist",
+        "--cache-dir", f.cache.clone(), "--cache-size", "$CACHE_MB", "--ws", "127.0.0.1:0",
+    ])
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .File { path: "${f.data}/soloist.log" },
+        own_group: true, reset_sigpipe: false,
+    }) catch { std.sys.IoError { .. } => return (.Gone, .None) }
+    defer std.sys.IoChild.abort(move child)
+    let end = try { converse(d, mut poller, mut child, port_file)? } catch {
+        Closing {} => {
+            let _ = leave(mut child)
+            fail Closing {}
+        }
+    }
+    (end, leave(mut child))
+}
+
+/// Lets Soloist close by itself, which takes it off the account's list of devices.
+priv fn leave(mut child: std.sys.IoChild) -> Option<u8> needs { std.sys.Process } {
+    child.close_stdin()
+    let end = child.wait_within(LEAVE_NS) catch { std.sys.IoError { .. } => return .None }
+    if end is .Some(.Code { code }) { .Some(code) } else { .None }
+}
+
+/// A little longer than the guard gives it.
+priv const LEAVE_NS: u64 = 4_000 * NS_PER_MS
+priv const PORT_LOOKS_MAX: u64 = 400
+priv const PORT_LOOK_MS: u64 = 50
+
+/// Waits until Soloist says where it listens, then carries messages both ways.
+priv fn converse(
+    d: Desk,
+    mut poller: std.sys.Poller,
+    mut child: std.sys.IoChild,
+    port_file: str,
+) -> End
+    needs { Tools }
+    fails { Closing }
+{
+    for _ in 0..PORT_LOOKS_MAX {
+        if next_order(d, mut poller, .Some(PORT_LOOK_MS))? is .Some(order) {
+            return .Told { order }
+        }
+        let ended = child.wait_within(0) catch { std.sys.IoError { .. } => return .Gone }
+        if ended.is_some() { return .Gone }
+        let text = std.sys.Fs.read_text(port_file) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => continue
+        }
+        let port = std.num.parse_u64(text.trim()) catch {
+            std.Malformed { .. } | std.Overflow { .. } => continue
+        }
+        if port == 0 || port > 65_535 { continue }
+        let wire = app.wire.Wire.open(port.to_u16()) catch { app.wire.Broken {} => continue }
+        defer wire.close()
+        return talk(d, mut poller, mut wire)?
+    }
+    .Gone
+}
+
+/// Passes orders to Soloist, and its events to the window.
+priv fn talk(d: Desk, mut poller: std.sys.Poller, mut wire: app.wire.Wire) -> End
+    needs { Tools } fails { Closing }
+{
+    let at = wire.raw()
+    let watched = try std.sys.Poll.register(mut poller, at, SOLOIST, .of(.Readable))
+    if watched.is_err() { return .Gone }
+    defer forget(mut poller, at)
+    let events: Vec<std.sys.PollEvent> = []
+    // Ends: with another order, with the window, or when Soloist hangs up.
+    loop {
+        // Before the handshake is over, orders wait.
+        // Ends: when the desk is empty.
+        while wire.is_open() {
+            match d.orders.try_recv() {
+                .Ok(.Say { command }) => for frame in command.frames() {
+                    wire.say(frame) catch { app.wire.Broken {} => return .Gone }
+                }
+                .Ok(order) => return .Told { order }
+                .Err(.Closed) => fail Closing {}
+                .Err(.Empty) => break
+            }
+        }
+        sleep(mut poller, mut events, .None)
+        if d.orders.is_closed() { fail Closing {} }
+        for e in events {
+            if e.token != SOLOIST { continue }
+            let heard = wire.hear() catch { app.wire.Broken {} => return .Gone }
+            let .Some(texts) = heard else { return .Gone }
+            for text in texts {
+                // What we cannot read, we do without: Soloist may be newer than we are.
+                let event = core.soloist.read(text) catch { std.json.Bad { .. } => continue }
+                app.Mail.post(.News(.Soloist(event)))
+            }
+        }
+    }
+}
+
+priv fn forget(mut poller: std.sys.Poller, at: i32) needs { std.sys.Poll, std.sys.Stdio } {
+    std.sys.Poll.deregister(mut poller, at) catch { e => note(e) }
+}
+
+/// Follows the window's orders until it closes.
+pub fn run(folders: Option<app.platform.Folders>, d: Desk)
+    needs { Tools }
+{
+    let taken = d.poller.with { mut p => p.take() }
+    let .Some(poller) = move taken else { return }
+    let next: Option<Order> = .None
+    // Ends: when the window shuts the desk.
+    loop {
+        try {
+            let order = match next.take() {
+                .Some(order) => order
+                .None => next_order(d, mut poller, .None)? ?? continue
+            }
+            let .Some(f) = folders else { fail core.sound.Fault.NoHome }
+            next = locked(d, f, mut poller, order)?
+        } catch {
+            Closing {} => break
+            why => tell_window(.Stopped { why })
+        }
+    }
+    std.sys.Poll.close(mut poller) catch { e => note(e) }
+}
+
+/// Two Lubdubs may not share one Soloist, so the first one holds a lock while it plays.
+priv fn locked(
+    d: Desk,
+    f: app.platform.Folders,
+    mut poller: std.sys.Poller,
+    order: Order,
+) -> Option<Order>
+    needs { Tools }
+    fails { Closing, core.sound.Fault }
+{
+    if (try std.sys.Fs.make_dir_all("${f.data}/bin")).is_err() { fail .NoHome }
+    let held = std.sys.Fs.try_lock_path("${f.data}/lubdub.lock") catch {
+        std.sys.IoError { .. } => fail .NoHome
+    }
+    let .Some(lock) = move held else { fail .Taken }
+    defer std.sys.Fs.Lock.release(move lock)
+    obey(d, f, mut poller, order)?
+}

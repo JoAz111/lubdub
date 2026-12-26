@@ -1,0 +1,37 @@
+namespace app.bell
+
+/// Whether the window would wake. The system may take a moment to deliver a ring.
+priv fn waiting(b: Bell) -> bool needs { std.sys.Clock, std.sys.Net } {
+    for _ in 0..20 {
+        if b.fd.with({ mut fd => (std.sys.Net.readable(fd) ?? 0) > 0 }) { return true }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    false
+}
+
+test "a ring wakes once, however often it is rung, and an answer ends it" {
+    provide { std.sys.Host } {
+        let b = Bell.open()?
+        defer b.close()
+        assert !waiting(b)
+        for _ in 0..100 { b.ring() }
+        assert waiting(b)
+        b.answer()
+        assert !waiting(b)
+        b.ring()
+        assert waiting(b)
+    }
+}
+
+test "a ring that arrives behind the answer does not wake the window forever" {
+    provide { std.sys.Host } {
+        let b = Bell.open()?
+        defer b.close()
+        // The window looked after the mark was set and before the byte came.
+        b.ring()
+        b.rung.store(false, .Release)
+        assert waiting(b)
+        b.answer()
+        assert !waiting(b)
+    }
+}

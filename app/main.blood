@@ -1,20 +1,26 @@
 /// Lubdub, a native Spotify player. This file joins the state, the window and the outside.
-/// For now the outside is only [[app.demo]].
 namespace app
 
-/// Lubdub, a native Spotify player. For now it plays an invented library.
+/// Lubdub, a native Spotify player. The sound comes from Spotify Soloist.
 @derive(cli.Command)
 @cli.Command(name: "lubdub")
 priv struct Options {
     @cli.Command(help: "Save the window as a PNG after two seconds, and quit")
     shot: Option<str>,
-    @cli.Command(help: "How many songs each invented list has", default: "14")
+    @cli.Command(help: "How many songs each list of the demo has", default: "14")
     songs: u64,
+    @cli.Command(help: "Play an invented library, without Spotify or sound")
+    demo: bool,
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
 
-priv fn shell(s: core.state.State, shot: bool, mut sh: ui.app.Shell<ui.app.Main, core.state.Msg>) {
+priv fn shell(
+    s: core.state.State,
+    bell: Option<i32>,
+    shot: bool,
+    mut sh: ui.app.Shell<ui.app.Main, core.state.Msg>,
+) {
     sh.window_with(ui.app.MAIN, "Lubdub", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.app.Size { w: 1160.0, h: 760.0 },
@@ -26,6 +32,11 @@ priv fn shell(s: core.state.State, shot: bool, mut sh: ui.app.Shell<ui.app.Main,
     // Each message draws the window again, so nothing repeats without a reason.
     let rest: Option<u64> = if shot { Option.Some(250) } else { s.rest_ms() }
     if rest is .Some(ms) { sh.every("tick", std.time.millis(ms.to_i64()), .Tick) }
+    // Something came back from outside.
+    if bell is .Some(fd) { sh.fd(fd, .Tick) }
+    if app.platform.look_every_ms() is .Some(ms) {
+        sh.every("look", std.time.millis(ms.to_i64()), .Tick)
+    }
 }
 
 /// How often in a row an answer may lead to a new question before the window is drawn again.
@@ -47,37 +58,34 @@ priv fn sight(
     seen
 }
 
-/// Carries out what the state asked for. Returns whether anything came back.
+/// Hands over what the state asked for, and takes in what came back. Returns whether anything did.
 priv fn work(
     mut s: core.state.State,
-    mut stage: app.demo.Stage,
     mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
-) -> bool needs { ui.WindowHost } {
-    let news = stage.advance(s.now_ms)
+) -> bool needs { app.Outside, ui.WindowHost } {
+    for effect in move std.mem.take(mut s.outbox) { app.Outside.ask(effect, s.now_ms) }
     let changed = false
-    for effect in std.mem.take(mut s.outbox) {
-        if effect is .LoadCover { url } {
-            let pixels = app.demo.paint(url)
-            let id = ui.ImageId.none()
-            let _ = r.with_window(ui.app.MAIN) { mut w =>
-                id = w.upload_image(pixels, app.demo.SIDE, app.demo.SIDE)
+    for parcel in move app.Outside.collect(s.now_ms) {
+        match move parcel {
+            .News(news) => core.state.receive(mut s, news)
+            .Picture { url, w, h, pixels } => {
+                let id = ui.ImageId.none()
+                let _ = r.with_window(ui.app.MAIN) { mut window =>
+                    id = window.upload_image(pixels, w.to_u64(), h.to_u64())
+                }
+                s.hang(url, core.state.Cover { image: id.raw, tint: app.look.tint(pixels) })
             }
-            s.hang(url, core.state.Cover { image: id.raw, tint: app.look.tint(pixels) })
-            changed = true
-        } else { news.append_move(stage.answer(effect, s.now_ms)) }
-    }
-    for item in move news {
-        core.state.receive(mut s, item)
+        }
         changed = true
     }
     changed
 }
 
 /// Shows the window until it closes. Returns the exit status.
-priv fn play(o: Options) -> u8 needs { std.sys.Clock, ui.WindowHost } {
+priv fn play(o: Options) -> u8 needs { app.Outside, std.sys.Clock, ui.WindowHost } {
     let opened_ms = now_ms()
     let s = core.state.State.start(opened_ms)
-    let stage = app.demo.Stage.new(opened_ms, o.songs)
+    let bell = app.Outside.bell()
     let r = ui.app.Runner.open<ui.app.Main, core.state.Msg>()
     let code: u8 = 0
     // Ends: when the window closes, or once the picture is saved.
@@ -86,7 +94,8 @@ priv fn play(o: Options) -> u8 needs { std.sys.Clock, ui.WindowHost } {
         // Covers go to the window, so nothing can be answered before it is there.
         for _ in 0..ROUNDS_MAX {
             if !r.is_open(ui.app.MAIN) { break }
-            if work(mut s, mut stage, mut r) { r.invalidate(ui.app.MAIN) }
+            s.now_ms = now_ms()
+            if work(mut s, mut r) { r.invalidate(ui.app.MAIN) }
             if s.outbox.is_empty() { break }
         }
         let before = app.view.in_sight(s)
@@ -94,7 +103,7 @@ priv fn play(o: Options) -> u8 needs { std.sys.Clock, ui.WindowHost } {
         if app.view.in_sight(s) != before { r.invalidate(ui.app.MAIN) }
         let going = r.next(
             mut s,
-            { s, mut sh => shell(s, o.shot.is_some(), mut sh) },
+            { s, mut sh => shell(s, bell, o.shot.is_some(), mut sh) },
             { _, s, mut v => app.view.draw(s, mut v) },
             { mut s, move msg, mut _cmds =>
                 s.now_ms = now_ms()
@@ -113,8 +122,83 @@ priv fn play(o: Options) -> u8 needs { std.sys.Clock, ui.WindowHost } {
     code
 }
 
+/// What the real outside uses of this computer.
+priv bundle Computer = {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+    ui.WindowHost,
+    ui.desktop.Host,
+}
+
+/// How many covers may wait to be fetched.
+priv const COVERS_MAX: u64 = 1_024
+
+/// Joins the window to Spotify: one thread for Soloist, and three for covers.
+priv fn live(o: Options) -> u8 needs { Computer } fails { std.sys.IoError } {
+    let bell = app.bell.Bell.open()?
+    defer bell.close()
+    let desk = app.link.Desk.open()?
+    defer desk.release()
+    let wanted = std.sync.Channel.new<str>(COVERS_MAX)
+    defer std.sync.Channel.release(move wanted)
+    let box = std.sync.Channel.new<app.Parcel>(app.MAIL_MAX)
+    defer std.sync.Channel.release(move box)
+    together(o, app.platform.folders(), desk, wanted, box, bell)
+}
+
+/// Runs the window beside the threads that serve it, and ends them when it closes.
+priv fn together(
+    o: Options,
+    folders: Option<app.platform.Folders>,
+    desk: app.link.Desk,
+    wanted: std.sync.Channel<str>,
+    box: std.sync.Channel<app.Parcel>,
+    bell: app.bell.Bell,
+) -> u8 needs { Computer } {
+    provide { app.Mail.Window(box, bell) } {
+        scope {
+            let sound = fork { app.link.run(folders, desk) }
+            let one = fork { app.covers.run(wanted) }
+            let two = fork { app.covers.run(wanted) }
+            let three = fork { app.covers.run(wanted) }
+            let code = provide { app.Outside.Live(desk, wanted, box, bell) } { play(o) }
+            // Closed first, so that nobody waits for a window that is gone.
+            box.close()
+            wanted.close()
+            desk.shut()
+            sound.join_ok()
+            one.join_ok()
+            two.join_ok()
+            three.join_ok()
+            code
+        }
+    }
+}
+
+priv bundle Everything = {
+    std.sys.Host,
+    std.tasks.PoolTasks,
+    ui.WindowHost,
+    ui.desktop.DesktopSys,
+    ui.desktop.Host.Live,
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
-        try { play(cli.parse<Options>(std.os.args())?) } catch { u => cli.report(u) }
+    provide { Everything } {
+        let o = try { cli.parse<Options>(std.os.args())? } catch { u => return cli.report(u) }
+        if o.demo {
+            return provide { app.Outside.Demo(now_ms(), o.songs) } { play(o) }
+        }
+        try { live(o)? } catch { e => {
+            std.sys.Stdio.eprintln("lubdub: $e")
+            1
+        } }
     }
 }

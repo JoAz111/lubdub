@@ -1,0 +1,94 @@
+/// One WebSocket to Soloist. Blood's `http` knows the protocol, and this carries its bytes.
+/// Only to this computer, so without encryption.
+namespace app.wire
+
+priv const CONNECT: std.os.Timespec = std.os.Timespec { sec: 2, nsec: 0 }
+/// A whole queue with covers and names takes far less.
+priv const READ_MAX: u64 = 64 * 1024
+
+/// The connection is of no more use, whatever the reason. A new one starts from the beginning.
+@derive(Copy, Eq, Show) pub struct Broken {}
+
+pub linear struct Wire {
+    priv fd: std.os.Fd
+    priv client: http.WsClient
+    priv bytes: std.bytes.Bytes
+}
+
+/// Connects and asks for the upgrade. The first [[Wire.hear]] brings the answer.
+pub fn Wire.open(port: u16) -> Wire needs { std.sys.Net, std.sys.Random } fails { Broken } {
+    dial(port) catch { _ => fail Broken {} }
+}
+
+priv fn dial(port: u16) -> Wire
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, http.WsError }
+{
+    let nonce: [u8; 16] = [0u8; 16]
+    let random = std.sys.Random.bytes(16)?
+    for i in 0..16u64 { nonce[i] = random[i] }
+    let host = "127.0.0.1:$port"
+    let client = http.WsClient.connect(host, "/", nonce, [], .None, http.WsClientConfig {})?
+    let to = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }
+    let fd = std.sys.Net.connect(to, .Some(CONNECT))?
+    let w = Wire { fd, client, bytes: std.bytes.Bytes.with_capacity(READ_MAX) }
+    errdefer w.close()
+    w.flush()?
+    w
+}
+
+/// What a poller watches.
+pub fn Wire.raw(w: Wire) -> i32 { w.fd.borrow().raw_fd() }
+
+pub fn Wire.is_open(w: Wire) -> bool { w.client.phase() is .Open }
+
+priv fn mask() -> [u8; 4] needs { std.sys.Random } fails { std.os.Errno } {
+    let r = std.sys.Random.bytes(4)?
+    [r[0], r[1], r[2], r[3]]
+}
+
+priv fn Wire.flush(mut w: Wire) needs { std.sys.Net } fails { std.sys.IoError } {
+    if !w.client.has_tx() { return }
+    std.sys.Net.send(w.fd, w.client.tx_view())?
+    w.client.consume_tx(w.client.tx_view().len())
+}
+
+pub fn Wire.say(mut w: Wire, text: str) needs { std.sys.Net, std.sys.Random } fails { Broken } {
+    try {
+        w.client.send_text(text, mask()?)?
+        w.flush()?
+    } catch { _ => fail Broken {} }
+}
+
+/// Reads what has arrived. Call it when the poller says that there is something. `.None` once
+/// Soloist is gone.
+pub fn Wire.hear(mut w: Wire) -> Option<Vec<str>>
+    needs { std.sys.Net, std.sys.Random } fails { Broken }
+{
+    w.receive() catch { _ => fail Broken {} }
+}
+
+priv fn Wire.receive(mut w: Wire) -> Option<Vec<str>>
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, http.WsError }
+{
+    w.bytes.clear()
+    if std.sys.Net.recv_upto(w.fd, mut w.bytes, READ_MAX)? == 0 { return .None }
+    let events: Vec<http.WsEvent> = []
+    w.client.receive(w.bytes.view_of(), mut events)?
+    // Ends: only one answer waits at a time, a pong or a goodbye.
+    while w.client.has_pending_reply() { let _ = w.client.encode_next_reply(mask()?) }
+    w.flush()?
+    let heard: Vec<str> = []
+    for e in move events {
+        match move e {
+            .Message(.Text(text)) => heard.push(text)
+            .Closed(_) => return .None
+            .Message(.Binary(_)) | .Opened { .. } | .Ping(_) | .Pong(_) => {}
+        }
+    }
+    .Some(heard)
+}
+
+pub fn Wire.close(move w: Wire) needs { std.sys.Net } {
+    let Wire { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+}

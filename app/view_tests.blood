@@ -69,7 +69,8 @@ test "white text can be read on the color of every cover" {
 }
 
 test "a list of ten thousand songs describes only what is in sight, from top to end" {
-    let s = core.state.State { visit: 1, load: .Ready, sight: core.state.Sight { h: 760.0 } }
+    let s = core.state.State {
+        sound: .Ready, visit: 1, load: .Ready, sight: core.state.Sight { h: 760.0 } }
     s.library = [core.music.Collection { uri: "l", title: "Long" }]
     s.open = "l"
     for i in 0..10_000u64 { s.tracks.push(core.music.Track { uri: "$i", title: "$i" }) }

@@ -1,0 +1,7 @@
+namespace app.covers
+
+test "only a plain web address is fetched" {
+    assert is_safe("https://i.scdn.co/image/ab67616d00001e02")
+    let wrong = ["", "http://a.b", "file:///etc/hosts", "--output", "https://a b", "https://a\nb"]
+    for url in wrong { assert !is_safe(url) }
+}

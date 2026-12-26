@@ -5,7 +5,7 @@ priv fn song(name: str) -> core.music.Track {
 }
 
 priv fn playing() -> State {
-    let s = State { now_ms: 10_000 }
+    let s = State { now_ms: 10_000, sound: .Ready }
     s.player = core.player.Player {
         status: .Playing,
         track: .Some(song("a")),
@@ -50,11 +50,10 @@ test "without a confirmation we ask Soloist once, and its answer wins" {
     assert s.player.is_playing()
 }
 
-test "signed out, an error does not make us ask forever" {
-    let s = State {}
+test "an error does not make us ask forever" {
+    let s = playing()
     receive(mut s, .Soloist(.Failed { why: "command requires authentication" }))
     assert !asks_state(s)
-    s.player.track = .Some(song("a"))
     update(mut s, .Toggle)
     receive(mut s, .Soloist(.Failed { why: "no" }))
     assert asks_state(s)
@@ -151,4 +150,32 @@ test "whatever arrives in whatever order, the state stays sound" {
         }
         sound
     }
+}
+
+test "signing in asks once for what plays, and losing Soloist stops the clock" {
+    let s = State { sound: .Unpaired, now_ms: 10_000 }
+    // Before the sign-in there is nothing to believe.
+    receive(mut s, .Soloist(.State(playing().player)))
+    assert !s.player.is_playing()
+    for _ in 0..2 { receive(mut s, .Soloist(.Auth { logged_in: true, active: true })) }
+    assert s.outbox == [Effect.Soloist(.GetState), Effect.Soloist(.GetQueue)]
+    receive(mut s, .Soloist(.State(playing().player)))
+    receive(mut s, .Sound(.Starting))
+    s.now_ms = 60_000
+    assert !s.player.is_playing() && s.position() == 5_000 && s.rest_ms().is_none()
+}
+
+test "a pasted key is trimmed, saved once and never shown" {
+    let s = State { sound: .NeedsKey }
+    for wrong in ["", "two words", "ключ"] {
+        update(mut s, .KeyText { text: wrong.clone() })
+        update(mut s, .SaveKey)
+        assert s.key_refused && s.outbox.is_empty()
+    }
+    update(mut s, .KeyText { text: " abc123\n" })
+    assert !s.key_refused
+    update(mut s, .SaveKey)
+    assert s.key.is_empty() && s.sound is .Installing && s.outbox.len() == 1
+    assert s.outbox[0] is .SaveKey { key } && key.reveal() == "abc123"
+    assert !"${s.outbox[0]}".contains("abc123")
 }

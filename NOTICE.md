@@ -3,7 +3,8 @@
 ## Systol
 
 https://github.com/AzaWoodyy/systol, commit `2ac29ad`. `fit`, `symbol` and `slider` in
-`app/parts.blood`, `clock` in `core/music.blood` and the window loop in `app/main.blood` are
+`app/parts.blood`, the script that ends Soloist with the window in `app/platform/platform.blood`,
+the way `app/link.blood` installs and stops Soloist, `clock` in `core/music.blood` and the window loop in `app/main.blood` are
 adapted from it.
 
 ```

@@ -1,0 +1,72 @@
+/// Everything outside the window, as one service. [[Outside.Live]] is Spotify, and
+/// [[Outside.Demo]] in `demo.blood` is invented. The window cannot tell them apart.
+namespace app
+
+/// What comes back from outside.
+@derive(Eq, Show)
+pub enum Parcel {
+    News(core.state.News)
+    /// A cover, four bytes for each pixel.
+    Picture { url: str, w: u32, h: u32, pixels: Vec<u8> }
+}
+
+pub service Outside {
+    /// Hands over an effect. The answer comes later, through `collect`.
+    fn ask(move effect: core.state.Effect, now_ms: u64)
+    /// Everything that came back since the last call.
+    fn collect(now_ms: u64) -> Vec<Parcel>
+    /// What the window can watch to learn that something came back.
+    fn bell() -> Option<i32>
+}
+
+/// Where the threads leave what they found.
+pub shareable service Mail {
+    fn post(move parcel: Parcel)
+}
+
+/// A full box makes a thread wait for the window, and a closed one means that the window is gone.
+pub const MAIL_MAX: u64 = 256
+
+pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
+    needs { std.sys.Net }
+{
+    fn post(move parcel: Parcel) {
+        if box.send(move parcel).is_ok() { bell.ring() }
+    }
+}
+
+pub layer Outside.Live(
+    link: app.link.Desk,
+    wanted: std.sync.Channel<str>,
+    box: std.sync.Channel<Parcel>,
+    bell: app.bell.Bell,
+): Outside needs { Mail, std.sys.Net, std.sys.Stdio, ui.desktop.Host } {
+    fn ask(move effect: core.state.Effect, _now_ms: u64) {
+        match move effect {
+            .Soloist(command) => link.tell(.Say { command })
+            // Until there is a sign-in, only the song itself can be started, without its list.
+            .PlayIn { track, .. } => link.tell(.Say { command: .Play { uri: track } })
+            .StartSound => link.tell(.Start)
+            .SaveKey { key } => link.tell(.SaveKey { key })
+            .OpenKeyPage => ui.desktop.open_url(app.link.KEY_PAGE) catch {
+                _ => std.sys.Stdio.eprintln("lubdub: open ${app.link.KEY_PAGE} in your browser")
+            }
+            // A full list loses a cover, which then stays empty. It never holds up the window.
+            .LoadCover { url } => { let _ = wanted.try_send(url) }
+            .LoadLibrary => Mail.post(.News(.Library { items: [] }))
+            .LoadTracks { visit, .. } => Mail.post(.News(.LoadFailed { visit }))
+        }
+    }
+    fn collect(_now_ms: u64) -> Vec<Parcel> {
+        bell.answer()
+        let out: Vec<Parcel> = []
+        for _ in 0..MAIL_MAX {
+            match box.try_recv() {
+                .Ok(parcel) => out.push(parcel)
+                .Err(_) => break
+            }
+        }
+        out
+    }
+    fn bell() -> Option<i32> { .Some(bell.raw()) }
+}

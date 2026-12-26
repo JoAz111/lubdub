@@ -6,8 +6,9 @@ A fast, good-looking native Spotify player, written in
 [Spotify Soloist](https://developer.spotify.com/documentation/soloist) plays the audio. Lubdub is
 the window and the controls.
 
-**Status:** early. The window and its logic work with invented music. There is no real sound or
-account yet. It is meant for Mac, Linux and Windows, and so far has only run on a Mac. See
+**Status:** early. Lubdub gets Soloist from Spotify, starts it, and shows and controls what it
+plays. Playback with a real account has not been tried yet, and your playlists are not in it. It is
+meant for Mac, Linux and Windows, and so far has only run on a Mac. See
 [the architecture](docs/architecture.md) for the plan.
 
 ## Run it
@@ -19,8 +20,11 @@ blood pkg fetch
 blood run --release app.main
 ```
 
+The first time, it asks for your Soloist key, and then for you to pick “Lubdub” once in Spotify's
+own list of devices. `-- --demo` plays an invented library instead, without Spotify or sound.
+
 Space plays and pauses. Command with the arrow keys skips and changes the volume.
-`-- --songs 10000` tries long lists, and `-- --help` shows the rest.
+`-- --demo --songs 10000` tries long lists, and `-- --help` shows the rest.
 
 ## Work on it
 
@@ -31,12 +35,14 @@ blood run check.main
 
 The second command runs every check. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Will need
+## You need
 
 - Spotify Premium
-- Your own Soloist key and Spotify developer app
+- Your own [Soloist key](https://developer.spotify.com/dashboard/soloist)
+- Later, for your playlists, your own Spotify developer app
+- `curl` and `tar`, which macOS, Windows and most Linux systems have
 
-Soloist is downloaded from Spotify and must not be added to this repository.
+Lubdub downloads Soloist from Spotify on your computer. It must not be added to this repository.
 
 ## License
 

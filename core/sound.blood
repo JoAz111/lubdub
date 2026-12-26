@@ -1,0 +1,65 @@
+/// What stands between the listener and sound on this computer.
+namespace core.sound
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Sound {
+    Starting
+    /// Soloist plays only with the listener's own key, which Spotify gives out.
+    NeedsKey
+    Installing
+    /// It runs, and no Spotify app has picked it yet. That is needed once.
+    Unpaired
+    Ready
+    Stopped { why: Fault }
+}
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Fault {
+    NoHome
+    /// Another Lubdub holds the player.
+    Taken
+    /// Spotify has no Soloist for this computer.
+    Unsupported
+    Download
+    Key
+    Expired
+    /// It ended again and again.
+    Crashing
+}
+
+/// What happened, and what to do about it.
+pub fn Fault.advice(why: Fault) -> str {
+    match why {
+        .NoHome => "This computer did not say where your files are kept."
+        .Taken => "Lubdub is already open. Two of them cannot share one player."
+        .Unsupported => "Spotify has no player for this kind of computer."
+        .Download => "Spotify's player did not download. Check the connection and try again."
+        .Key => "Your key was not saved. Check it and try again."
+        .Expired => "Spotify's player is out of date, and there is no newer one yet."
+        .Crashing => "Spotify's player keeps stopping. Your key may be wrong or no longer valid."
+    }
+}
+
+/// The longest key that Soloist takes.
+priv const KEY_MAX: u64 = 4_096
+
+priv fn is_key(text: str) -> bool {
+    if text.is_empty() || text.len() > KEY_MAX { return false }
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) > '~' { return false } }
+    true
+}
+
+/// A Soloist key as Spotify writes one. It never shows itself, so that no log can hold it.
+@derive(Eq)
+pub struct Key { priv text: str }
+
+impl std.Show for Key { fn show(_key: Key, mut s: str) { s.push("(a key)") } }
+
+/// Reads what the listener pasted. `.None` when it cannot be a key.
+pub fn Key.read(pasted: str) -> Option<Key> {
+    let text = pasted.trim()
+    if is_key(text) { .Some(Key { text }) } else { .None }
+}
+
+/// The key itself, for Soloist and nothing else.
+pub fn Key.reveal(key: Key) -> str { key.text.clone() }

@@ -1,0 +1,111 @@
+/// What the window shows until there is sound: the key, the first pairing, and what went wrong.
+namespace app.view
+
+priv const CARD_W: f32 = 460.0
+/// Spotify green would say that we are Spotify. This is the green of our own icon.
+priv const GREEN: u32 = 0x22d874
+
+/// A button with words on it. `strong` marks the one to press next.
+priv fn word_button(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    label: str,
+    strong: bool,
+    move msg: core.state.Msg,
+) {
+    let c = app.look.color(if strong { GREEN } else { app.look.RAISED })
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, app.look.SEMIBOLD),
+        color: .Some(app.look.color(if strong { app.look.GROUND } else { app.look.INK })),
+        radius: 18.0,
+        pad: ui.Insets.xy(18.0, 9.0),
+        bg: .Some(c),
+        hover_bg: .Some(ui.Color.mix_srgb(c, app.look.color(0xffffff), 0.1)),
+        pressed_bg: .Some(ui.Color.mix_srgb(c, app.look.color(0), 0.15)),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+priv fn say(mut v: ui.View<core.state.Msg>, key: str, text: str, rgb: u32) {
+    let st = ink(mut v, font(14.0), rgb)
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+priv const PLAYER: str = "The sound comes from Soloist, Spotify's own player without a window."
+priv const NEEDS: str = "You need Spotify Premium and a free key. Lubdub does the rest."
+
+priv fn key_form(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    say(mut v, "what", PLAYER, app.look.MUTED)
+    say(mut v, "needs", NEEDS, app.look.MUTED)
+    say(mut v, "one", "1. Create a key on Spotify's page.", app.look.INK)
+    say(mut v, "two", "2. Paste it here. It stays on this computer.", app.look.INK)
+    let empty = s.key.is_empty()
+    let field = v.style(ui.Style {
+        font: ui.Font.sized(14.0, app.look.TEXT),
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 10.0),
+        color: .Some(app.look.color(if empty { app.look.MUTED } else { app.look.INK })),
+        caret_ink: .Some(app.look.color(app.look.INK)),
+        bg: .Some(app.look.color(app.look.SIDEBAR)),
+        border_w: 1.0,
+        border: .Some(app.look.color(if s.key_refused { 0xe5686f } else { app.look.LINE })),
+    })
+    v.field("key", "Soloist key", s.key, ui.FieldSpec { h: .Fixed(40.0), style: field }) {
+        move text => .KeyText { text }
+    }
+    v.on_key(.Enter, ui.Mods {}, .SaveKey)
+    if s.key_refused {
+        say(mut v, "refused", "That does not look like a key. Copy it once more.", 0xe5686f)
+    }
+    v.row("go", ui.Box { gap: 10.0 }) { mut v =>
+        word_button(mut v, "save", "Set up", true, .SaveKey)
+        word_button(mut v, "page", "Get a key", false, .OpenKeyPage)
+    }
+}
+
+/// The card in the middle of the page. Only for a sound that is not ready.
+priv fn setup(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let title = match s.sound {
+        .Starting => "Starting the player"
+        .NeedsKey => "Set up the sound"
+        .Installing => "Getting the player from Spotify"
+        .Unpaired => "One last step"
+        .Ready => return
+        .Stopped { .. } => "No sound"
+    }
+    v.col("setup", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(CARD_W), gap: 14.0 }) { mut v =>
+            line(mut v, "title", title, CARD_W, font(28.0, app.look.BOLD), app.look.INK)
+            match s.sound {
+                .Starting | .Ready => say(mut v, "wait", "A moment, please.", app.look.MUTED)
+                .Installing => say(mut v, "wait", "About 11 MB, only once.", app.look.MUTED)
+                .NeedsKey => key_form(s, mut v)
+                .Unpaired => {
+                    say(mut v, "one", "1. Open Spotify on this computer.", app.look.INK)
+                    say(
+                        mut v,
+                        "two",
+                        "2. Play a song, open the list of devices and pick “${app.link.NAME}”.",
+                        app.look.INK,
+                    )
+                    say(
+                        mut v,
+                        "then",
+                        "This is needed only once. The page closes by itself.",
+                        app.look.MUTED,
+                    )
+                    word_button(mut v, "key", "Use another key", false, .ChangeKey)
+                }
+                .Stopped { why } => {
+                    say(mut v, "why", why.advice(), app.look.MUTED)
+                    v.row("go", ui.Box { gap: 10.0 }) { mut v =>
+                        word_button(mut v, "again", "Try again", true, .Retry)
+                        if why is .Key | .Crashing {
+                            word_button(mut v, "key", "Use another key", false, .ChangeKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

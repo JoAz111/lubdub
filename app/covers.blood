@@ -1,0 +1,39 @@
+/// Fetches covers. It uses the system's own `curl`, whose encryption is audited and kept up to
+/// date. Blood's is not audited yet.
+namespace app.covers
+
+priv const COVER_MAX: u64 = 4 * 1024 * 1024
+priv const PATIENCE_S: u64 = 20
+
+/// The address comes from outside, and only ever leads to a web server.
+pub fn is_safe(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    for i in 0..url.len() { if url.byte(i) <= ' ' || url.byte(i) > '~' { return false } }
+    true
+}
+
+/// `.None` when there is no such picture, or nothing that is one.
+priv fn fetch(url: str) -> Option<image.Image> needs { std.sys.Process } {
+    if !is_safe(url) { return .None }
+    let c = app.platform.command("curl", [
+        "--silent", "--fail", "--globoff", "--proto", "=https", "--retry", "2",
+        "--max-time", "$PATIENCE_S", "--url", url.clone(),
+    ])
+    c.stderr = .Null
+    let got = (try std.sys.run_bytes(c, COVER_MAX)).ok()?
+    if !(got.status is .Code { code: 0 }) || got.truncated { return .None }
+    (try image.decode(got.stdout, image.Caps.default())).ok()
+}
+
+/// Fetches one after the other until the list closes.
+pub fn run(wanted: std.sync.Channel<str>) needs { app.Mail, std.sys.Process } {
+    // Ends: when the window closes the list.
+    loop {
+        let url = wanted.recv() catch { std.sync.ChannelClosed => break }
+        // What is still waiting would only hold up the end.
+        if wanted.is_closed() { break }
+        if fetch(url) is .Some(i) {
+            app.Mail.post(.Picture { url, w: i.w, h: i.h, pixels: i.pixels })
+        }
+    }
+}

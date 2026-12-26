@@ -46,7 +46,7 @@ Before you build something, look for it: `blood guide TOPIC`, `blood map --sig '
 - A bug gets a test that fails first.
 - Prefer one random test over ten examples: `verify.property`, with `t.draw<T>()`.
 - Tests do not see the picture. After any change to drawing or to `main`, look at one:
-  `blood run --release app.main -- --shot FILE`.
+  `blood run --release app.main -- --demo --shot FILE`.
 
 ## Work
 

@@ -1,0 +1,10 @@
+namespace app.link
+
+test "after a crash we wait longer each time, and never longer than a minute" {
+    let before: u64 = 0
+    for n in 1..CRASHES_MAX + 1 {
+        assert pause_ms(n) > before && pause_ms(n) <= STEADY_MS
+        before = pause_ms(n)
+    }
+    assert pause_ms(1) == 1_000 && pause_ms(std.u64.MAX) <= STEADY_MS
+}

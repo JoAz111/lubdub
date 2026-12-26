@@ -10,6 +10,9 @@ pub const OUTBOX_MAX: u64 = 4_096
 /// Covers stop here, so that a press always finds room.
 priv const OUTBOX_COVERS_MAX: u64 = OUTBOX_MAX / 2
 
+/// Only the first songs of the queue are ever on screen.
+priv const UPCOMING_COVERS_MAX: u64 = 10
+
 /// What the listener did.
 @derive(Eq, Show, std.Draw)
 pub enum Msg {
@@ -29,6 +32,14 @@ pub enum Msg {
     Volume { percent: core.player.Percent }
     Shuffle
     Repeat
+    /// The field for the Soloist key now holds this.
+    KeyText { text: str }
+    SaveKey
+    /// Asks for the key again, to replace the saved one.
+    ChangeKey
+    OpenKeyPage
+    /// Tries once more to start the sound.
+    Retry
 }
 
 /// What the outside is asked to do.
@@ -40,6 +51,10 @@ pub enum Effect {
     LoadLibrary
     LoadTracks { visit: u64, uri: str }
     LoadCover { url: str }
+    /// Starts Soloist, and downloads it first when it is missing.
+    StartSound
+    SaveKey { key: core.sound.Key }
+    OpenKeyPage
 }
 
 /// What the outside answers.
@@ -49,6 +64,7 @@ pub enum News {
     Library { items: Vec<core.music.Collection> }
     Tracks { visit: u64, tracks: Vec<core.music.Track> }
     LoadFailed { visit: u64 }
+    Sound(core.sound.Sound)
 }
 
 /// A cover on the graphics processor, and the color picked from it. `image` is 0 while it loads.
@@ -62,6 +78,11 @@ pub struct Cover { pub image: u32 = 0, pub tint: u32 = 0x3a3640 }
 
 pub struct State {
     pub now_ms: u64 = 0
+    pub sound: core.sound.Sound = .Starting
+    /// What the field for the Soloist key holds. Gone as soon as it is saved.
+    pub key: str = ""
+    /// Whether [[key]] was turned down.
+    pub key_refused: bool = false
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
@@ -86,8 +107,7 @@ pub struct State {
 pub fn State.start(now_ms: u64) -> State {
     let s = State { now_ms }
     s.outbox.push(.LoadLibrary)
-    s.outbox.push(.Soloist(.GetState))
-    s.outbox.push(.Soloist(.GetQueue))
+    s.outbox.push(.StartSound)
     s
 }
 
@@ -122,7 +142,8 @@ pub fn State.is_sound(s: State) -> bool {
         .None => true
     }
     let songs_fit = s.load is .Ready || s.tracks.is_empty()
-    scrub_fits && songs_fit && s.outbox.len() <= OUTBOX_MAX
+    let still = s.sound is .Ready || !s.player.is_playing()
+    scrub_fits && songs_fit && still && s.outbox.len() <= OUTBOX_MAX
 }
 
 /// The only way into the outbox.
@@ -133,6 +154,7 @@ priv fn send(mut s: State, move effect: Effect) {
 
 /// Sends a press to Soloist and expects to hear of it.
 priv fn press(mut s: State, move c: core.soloist.Command) {
+    if !(s.sound is .Ready) { return }
     s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
     send(mut s, .Soloist(c))
 }
@@ -158,6 +180,7 @@ priv fn open(mut s: State, uri: str) {
 }
 
 priv fn toggle(mut s: State) {
+    if !(s.sound is .Ready) { return }
     if s.player.is_playing() {
         s.player.hold(s.now_ms, 0.0)
         s.player.status = .Paused
@@ -166,7 +189,61 @@ priv fn toggle(mut s: State) {
         s.player.hold(s.now_ms, 1.0)
         s.player.status = .Playing
         press(mut s, .Resume)
+    } else {
+        // Nothing is loaded: take over from the account's other devices, and go on from there.
+        press(mut s, .Activate)
+        press(mut s, .Resume)
     }
+}
+
+/// Nothing can play until the sound is ready, so nothing may look as if it did.
+priv fn set_sound(mut s: State, sound: core.sound.Sound) {
+    let was_ready = s.sound is .Ready
+    s.sound = sound
+    if sound is .Ready {
+        if was_ready { return }
+        send(mut s, .Soloist(.GetState))
+        send(mut s, .Soloist(.GetQueue))
+        return
+    }
+    s.confirm_by_ms = .None
+    if s.player.is_playing() {
+        s.player.hold(s.now_ms, 0.0)
+        s.player.status = .Paused
+    }
+}
+
+priv fn play_row(mut s: State, at: u64) {
+    if !(s.sound is .Ready) { return }
+    let .Some(t) = s.tracks.get_cloned(at) else { return }
+    send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() })
+    s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
+    s.player.status = .Buffering
+    s.player.track = .Some(t)
+    s.scrub = .None
+    s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
+}
+
+/// The seek bar was let go: this is where the song goes on.
+priv fn drop(mut s: State) {
+    let .Some(ms) = s.scrub else { return }
+    s.scrub = .None
+    s.player.anchor = core.player.Anchor {
+        position_ms: ms,
+        stamp_ms: s.now_ms,
+        speed: if s.player.status is .Playing { 1.0 } else { 0.0 },
+    }
+    press(mut s, .Seek { ms })
+}
+
+priv fn save_key(mut s: State) {
+    let .Some(key) = core.sound.Key.read(s.key) else {
+        s.key_refused = true
+        return
+    }
+    s.key = ""
+    set_sound(mut s, .Installing)
+    send(mut s, .SaveKey { key })
 }
 
 /// Shows the change at once. Soloist's next event confirms or corrects it.
@@ -177,15 +254,7 @@ pub fn update(mut s: State, move msg: Msg) {
             send(mut s, .Soloist(.GetState))
         }
         .Open { uri } => open(mut s, uri)
-        .PlayRow { at } => {
-            let .Some(t) = s.tracks.get_cloned(at) else { return }
-            send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() })
-            s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
-            s.player.status = .Buffering
-            s.player.track = .Some(t)
-            s.scrub = .None
-            s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
-        }
+        .PlayRow { at } => play_row(mut s, at)
         .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
             press(mut s, .Enqueue { uri: t.uri })
         }
@@ -195,15 +264,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Scrub { ms } => if s.player.track.is_some() {
             s.scrub = .Some(std.num.min(ms, s.player.length_ms()))
         }
-        .Drop => if s.scrub is .Some(ms) {
-            s.scrub = .None
-            s.player.anchor = core.player.Anchor {
-                position_ms: ms,
-                stamp_ms: s.now_ms,
-                speed: if s.player.status is .Playing { 1.0 } else { 0.0 },
-            }
-            press(mut s, .Seek { ms })
-        }
+        .Drop => drop(mut s)
         .CancelScrub => s.scrub = .None
         .Volume { percent } => {
             if percent == s.player.volume { return }
@@ -220,18 +281,34 @@ pub fn update(mut s: State, move msg: Msg) {
             s.player.repeat = s.player.repeat.next()
             press(mut s, .Repeat { mode: s.player.repeat })
         }
+        .KeyText { text } => {
+            s.key = text
+            s.key_refused = false
+        }
+        .SaveKey => save_key(mut s)
+        .ChangeKey => set_sound(mut s, .NeedsKey)
+        .OpenKeyPage => send(mut s, .OpenKeyPage)
+        .Retry => {
+            set_sound(mut s, .Starting)
+            send(mut s, .StartSound)
+        }
     }
 }
 
 priv fn song_uri(s: State) -> str { if s.player.track is .Some(t) { t.uri.clone() } else { "" } }
 
 priv fn hear(mut s: State, move event: core.soloist.Event) {
+    // A late word from a player that has stopped since. Every connection starts with `Auth`.
+    if !(event is .Auth { .. } || s.sound is .Ready) { return }
     let before = song_uri(s)
     let waiting = s.confirm_by_ms.is_some()
     // "Sent" is no confirmation, and neither is what we cannot read.
     if !(event is .Sent { .. } | .Unknown { .. } | .Queue { .. }) { s.confirm_by_ms = .None }
     match move event {
-        .Auth { active, .. } => s.player.active = active
+        .Auth { logged_in, active } => {
+            s.player.active = active
+            set_sound(mut s, if logged_in { .Ready } else { .Unpaired })
+        }
         .State(p) => s.player = p
         .Track(t) => s.player.track = t
         .Status(status) => {
@@ -246,7 +323,12 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         }
         .Context { uri } => s.player.context = uri
         .Device { active } => s.player.active = active
-        .Queue { upcoming } => s.upcoming = upcoming
+        .Queue { upcoming } => {
+            s.upcoming = upcoming
+            for i in 0..std.num.min(s.upcoming.len(), UPCOMING_COVERS_MAX) {
+                want_cover(mut s, s.upcoming[i].art.clone())
+            }
+        }
         // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
         // would go on forever.
         .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
@@ -280,6 +362,7 @@ pub fn receive(mut s: State, move news: News) {
             s.load = .Ready
         }
         // Songs that are already here stay.
+        .Sound(sound) => set_sound(mut s, sound)
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
     }
 }

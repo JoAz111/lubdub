@@ -1,10 +1,11 @@
 # Architecture
 
-Draft 3, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.0.
+Draft 4, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
-**Built so far:** the state and its logic, Soloist's message format, a pretend player and the
-first window.
-**Not built:** anything that touches the network, your account or real sound.
+**Built so far:** the window and its logic, a pretend player, and everything around Soloist:
+download, key, start, restart, messages both ways, and covers.
+**Not tried:** pairing and playing with a real account.
+**Not built:** sign-in, your library, search, media keys and an installer.
 
 ## Goals
 
@@ -41,8 +42,9 @@ ten icons have no Linux or Windows version yet.
 One rule holds it together: **only the UI thread changes state.** Everything else sends it
 messages.
 
-The outside sits behind two types. The state asks with an `Effect` and hears back with `News`.
-The demo and the real services answer the same ones, so the window can't tell them apart.
+The outside is one service, `app.Outside`. The state asks it with an `Effect` and hears back with
+`News`. It has two layers, `Outside.Live` and `Outside.Demo`, and the window can't tell them apart.
+Threads leave what they found through a second service, `app.Mail`.
 
 ## Modules
 
@@ -54,12 +56,16 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `core.music` | Tracks, collections, the clock format | Do any I/O | Built |
 | `core.player` | What plays, and working out the position | Ask for the time itself | Built |
 | `core.state` | State, messages, update logic | Touch the network, disk or window | Built |
-| `core.soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built, not connected |
+| `core.soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built |
+| `core.sound` | What stands between you and sound, and what a key looks like | Do any I/O | Built |
 | `app.look` | Colours, sizes, type, picking a cover's colour | Know about Spotify | Built |
 | `app.view` | Draws the state | Change it | First version |
 | `app.demo` | Pretends to be everything outside | Use the network | Built |
-| `app.link` | Starts and watches Soloist, holds the WebSocket | Know about views | Next |
-| `app/platform/` | All code for one system: media keys, Now Playing, HTTPS, credentials | Contain app logic | Next |
+| `app.link` | Installs, starts and restarts Soloist, and passes messages both ways | Know about views | Built |
+| `app.wire` | The bytes of one WebSocket | Know what they mean | Built |
+| `app.covers` | Downloads and decodes covers | Touch the window | Built |
+| `app.bell` | Wakes the window from another thread | Carry anything | Built |
+| `app/platform/` | What differs per system: folders, downloads, later media keys and credentials | Contain app logic | Started |
 | `app.spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing | Later |
 | `app.store` | Local cache of library data and artwork | Hold secrets | Later |
 
@@ -84,9 +90,12 @@ current position from those. Don't poll for it.
 
 ## Background work
 
-Workers put messages on a `std.sync.Channel`, then write one byte to a pipe. The window
-watches the pipe with `Shell.fd`, wakes, and drains the channel. This needs
-`ui.app.Runner`, because the simpler `ui.app.run` doesn't expose `Shell.fd`.
+Workers put messages on a `std.sync.Channel` and ring `app.bell`, a loopback socket that talks to
+itself. The window watches it with `Shell.fd`, wakes, and drains the channel. The other way,
+a `std.sys.Waker` wakes the thread that waits for Soloist. Nobody looks at a clock to find out
+whether something happened.
+
+Blood can't watch a socket from a window on Windows yet, so there the window looks every 100 ms.
 
 - Wake once per batch of messages, not once per message.
 - No repeating timers when idle. The seek bar only ticks while music plays and it's visible.
@@ -109,13 +118,17 @@ unique device name in the account's device list. Send `activate` first.
 
 ## Soloist
 
-- Downloaded from Spotify by the user. Never commit or redistribute it.
+- Lubdub downloads it from Spotify on the user's computer. Never commit or redistribute it.
+  On a Mac it must carry Spotify's signature. Elsewhere we rely on the encrypted download.
 - Run as a child process with a private data folder and `--ws 127.0.0.1:0`. Read the chosen
   port from `ws.port`.
-- The user saves their key with `soloist setup-api-key`. Lubdub never sees it.
-- Restart after a crash with increasing delays. Exit code 10 means the build has expired,
-  so show an update screen instead of restarting.
-- Builds last 90 days. Warn at 14 days left.
+- The user pastes their key once. Lubdub hands it to `soloist setup-api-key` through standard input,
+  keeps no copy, and never prints it.
+- Restart after a crash with increasing delays, and stop after five in a row.
+- Builds last 90 days. Exit code 10 means that this one has expired, so download a new one, once.
+- Soloist ends with Lubdub, even when Lubdub is killed: a small shell script on Mac and Linux, and
+  the system itself on Windows.
+- One Lubdub at a time holds a lock on the player.
 
 **Known risk:** the WebSocket has no password and doesn't check where connections come from.
 Other programs on the computer, and possibly web pages, could control playback if they find the
@@ -126,7 +139,8 @@ port. A random port reduces this but doesn't remove it.
 - Authorization Code with PKCE, in the default browser, returning to a temporary listener on
   `127.0.0.1`. Check `state`, accept one request, then close it.
 - Refresh token in the system's credential store. On the Mac that is Keychain, through `ui.desktop`'s `CredentialHost`. Access token in memory.
-- All HTTPS goes through the system's own library, such as macOS `URLSession`. Blood's TLS and cryptography are unaudited.
+- All HTTPS goes through the system's own `curl`. Blood's TLS and cryptography are unaudited. A token
+  must reach it through standard input, because other programs can read a command's arguments.
 - Never log tokens, keys or full authorisation URLs.
 
 ## Cache
@@ -154,7 +168,7 @@ library and without Soloist. They are a starting point, not a result.
 
 | | Target | Demo |
 |---|---|---|
-| Processor, paused and idle | Under 1% of one core | Not measured |
+| Processor, paused and idle | Under 1% of one core | 0.0% while waiting to be paired |
 | Processor, playing | Under 1% of one core | About 0.45% |
 | Memory with a large library open | Under 200 MB | 76 MB, small library |
 | Scrolling | 120 frames a second (8.3 ms each) | Not measured |
@@ -178,12 +192,12 @@ Blood lets tests swap out services, which suits this app:
 |---|---|---|
 | 1 | Soloist plays the audio | Agreed |
 | 2 | Pin Blood v0.0.23 | Done |
-| 3 | HTTPS through each system's own library, not Blood's | Proposed |
+| 3 | HTTPS through the system's own `curl`, not Blood's TLS | Done for covers and Soloist |
 | 4 | Interface in Blood's `ui`, not Rune | Chosen, works in the demo |
 | 5 | `bsqlite` for the cache | Proposed |
 | 6 | The name is Lubdub, the sound of a heartbeat | Agreed |
 | 7 | Our own app, not a fork | Chosen |
-| 8 | The outside becomes Blood services with `Demo` and `Live` layers | Proposed |
+| 8 | The outside is a Blood service with `Demo` and `Live` layers | Done |
 
 ### Decision 4: Blood `ui`, not Rune
 
@@ -194,12 +208,10 @@ joined by hand-written C.
 What it costs: `ui` has no right-click menus, so song actions need a visible button. Media keys
 need our own native code.
 
-### Decision 8: the outside as services
+### Decision 3: `curl`
 
-`work` in `app/main.blood` hands each `Effect` to the demo by name. Blood has a better fit: a
-`service` for Soloist and one for the library, each with a `Demo` and a `Live` layer. `main` picks
-the layers once, tests bring their own, and the compiler lists what every function can reach.
-`core` stays as it is, since it only describes effects.
+It is audited, kept up to date by the system, and the same on all three. The price is a new process
+and a new connection for each cover. If that shows in a long library, fetch several with one `curl`.
 
 ### Decision 7: our own app, not a fork
 
@@ -218,7 +230,8 @@ MIT, so code can be reused with its notice in `NOTICE.md`.
 **0. The shell.** Done. A window with invented music that can be clicked, tested and restyled
 without an account.
 
-**1. Real sound.** The window shows and controls what Soloist plays. It passes when:
+**1. Real sound.** In progress. Point 3 is done, and the rest needs an account. The
+window shows and controls what Soloist plays. It passes when:
 
 1. Soloist starts, pairs and plays.
 2. The window shows song changes and can pause.
@@ -227,7 +240,6 @@ without an account.
 5. It plays for an hour without crashing or steadily growing in memory.
 
 **2. Your library.** Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
-playlist. Before this is done, long lists must describe only the rows on screen. Today every row
-is drawn.
+playlist.
 
 **3. Everyday use.** Search, the queue, the cache, an app icon and an installer.

@@ -1,0 +1,91 @@
+/// What differs from one system to the next: folders, Spotify's download, and how Soloist is
+/// started so that it never outlives the window.
+namespace app.platform
+
+/// Where Lubdub keeps its files. `data` is private, `cache` may be deleted at any time.
+@derive(Eq, Show)
+pub struct Folders { pub data: str, pub cache: str }
+
+priv fn home() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") }
+
+pub fn folders() -> Option<Folders> needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => {
+            let at = "${home()?}/Library"
+            .Some(Folders { data: "$at/Application Support/Lubdub", cache: "$at/Caches/Lubdub" })
+        }
+        .Windows => {
+            let at = "${std.sys.Env.var_non_empty("LOCALAPPDATA")?}\\Lubdub"
+            .Some(Folders { data: "$at\\data", cache: "$at\\cache" })
+        }
+        .Linux => .Some(Folders {
+            data: linux_folder("XDG_DATA_HOME", ".local/share")?,
+            cache: linux_folder("XDG_CACHE_HOME", ".cache")?,
+        })
+        _ => .None
+    }
+}
+
+priv fn linux_folder(name: str, usual: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(name) is .Some(at) { return .Some("$at/lubdub") }
+    .Some("${home()?}/$usual/lubdub")
+}
+
+/// The name of Soloist's program.
+pub fn program() -> str { if std.os.target() is .Windows { "soloist.exe" } else { "soloist" } }
+
+/// Spotify's download for this computer. We may link to it, and never pass it on.
+/// https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates
+pub fn archive() -> Option<str> {
+    let name = match (std.os.target(), std.os.host_cpu()) {
+        (.MacOs, .Aarch64) => "osx_arm64.tar.gz"
+        (.Linux, .Aarch64) => "arm64.tar.gz"
+        (.Linux, .X86_64) => "x86_64.tar.gz"
+        (.Windows, .X86_64) => "windows_x86_64.zip"
+        _ => return .None
+    }
+    .Some("https://soloist-builds.spotifycdn.com/soloist_release_$name")
+}
+
+/// Asks whether Spotify signed the program at `path`. Only macOS can answer. Elsewhere the
+/// encrypted connection to Spotify's own address has to be enough.
+pub fn signature_check(path: str) -> Option<std.sys.Command> {
+    if !(std.os.target() is .MacOs) { return .None }
+    let spotify = "=anchor apple generic and certificate leaf[subject.OU] = \"2FNC3A47ZF\""
+    .Some(command("codesign", ["--verify", "--strict", "-R", spotify, path.clone()]))
+}
+
+pub fn command(program: str, move args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Runs a program until it ends, or until standard input closes. The system closes that when
+/// Lubdub ends, even after a crash. Three seconds later the program is stopped by force.
+/// Adapted from Systol (see NOTICE.md).
+priv const GUARD: str = r#"exec 3<&0
+"$@" </dev/null 3<&- &
+player=$!
+(cat <&3; kill $player; sleep 3; kill -9 $player) >/dev/null 2>&1 &
+guard=$!
+exec 3<&-
+wait $player
+code=$?
+kill $guard 2>/dev/null
+exit $code
+"#
+
+/// `program` with `args`, tied to our life. Windows does that by itself, through its job objects.
+pub fn guarded(program: str, move args: Vec<str>) -> std.sys.Command {
+    if std.os.target() is .Windows { return command(program, move args) }
+    let all: Vec<str> = ["-c", GUARD.clone(), "lubdub", program.clone()]
+    all.append_move(args)
+    command("/bin/sh", move all)
+}
+
+/// How often the window has to look for messages by itself. `.None` where a message can wake it,
+/// which Blood cannot do on Windows yet.
+pub fn look_every_ms() -> Option<u64> {
+    if std.os.target() is .Windows { .Some(100) } else { .None }
+}

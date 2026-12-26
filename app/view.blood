@@ -99,6 +99,12 @@ priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         }
         v.scroll("lists", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
             for i in 0..s.library.len() { side_item(s, s.library[i], i, mut v) }
+            if s.library.is_empty() {
+                v.row("none", ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                    let quiet = ink(mut v, font(13.0), app.look.FAINT)
+                    v.text_box("t", "Your playlists are not here yet.", .Fill, .Hug, quiet)
+                }
+            }
         }
     }
 }
@@ -225,11 +231,92 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
     }
 }
 
+/// What plays and what comes next, while no list is open.
+priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let .Some(t) = s.player.track else {
+        v.col("still", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            line(mut v, "t", "Nothing is playing", width, font(28.0, app.look.BOLD), app.look.INK)
+            v.spacer("gap", .Fill, .Fixed(8.0))
+            line(
+                mut v,
+                "how",
+                "Start a song in Spotify and pick “${app.link.NAME}” as the device.",
+                width,
+                font(14.0),
+                app.look.MUTED,
+            )
+        }
+        return
+    }
+    glow(app.look.color(s.cover(t.art).tint), mut v)
+    let pad = ui.Insets {
+        left: app.look.GAP,
+        top: app.look.HEAD_H + 12.0,
+        right: app.look.GAP,
+        bottom: app.look.GAP,
+    }
+    v.scroll("now", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        let room = width - HERO_H - 24.0
+        v.row(
+            "hero",
+            ui.Box { w: .Fixed(width), h: .Fixed(HERO_H), align: .End, gap: 24.0 },
+        ) { mut v =>
+            cover(mut v, s, "art", t.art, HERO_H, app.look.RADIUS)
+            v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
+                line(mut v, "title", t.title, room, font(40.0, app.look.BOLD), app.look.INK)
+                line(mut v, "by", t.artist, room, font(15.0), 0xd4d0da)
+                line(mut v, "album", t.album, room, font(13.0), 0xd4d0da)
+            }
+        }
+        if s.upcoming.is_empty() { return }
+        v.spacer("gap", .Fill, .Fixed(HERO_GAP))
+        line(mut v, "next", "Up next", width, font(16.0, app.look.SEMIBOLD), app.look.INK)
+        v.spacer("gap2", .Fill, .Fixed(8.0))
+        for i in 0..std.num.min(s.upcoming.len(), NEXT_MAX) { next_row(s, i, width, mut v) }
+    }
+}
+
+/// Soloist tells of ten by itself.
+priv const NEXT_MAX: u64 = 10
+
+priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+    let t = s.upcoming[i]
+    let names_w = width - 24.0 - 40.0 - 14.0 - 48.0 - 14.0
+    v.row_ix(
+        i,
+        ui.Box {
+            w: .Fixed(width),
+            h: .Fixed(app.look.ROW_H),
+            align: .Center,
+            gap: 14.0,
+            pad: ui.Insets.xy(12.0, 0.0),
+        },
+    ) { mut v =>
+        cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+        v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
+            line(mut v, "title", t.title, names_w, font(14.0, app.look.MEDIUM), app.look.INK)
+            line(mut v, "by", t.artist, names_w, font(12.0), app.look.MUTED)
+        }
+        let time = v.style(ui.Style {
+            font: ui.Font.aligned(12.0, app.look.TEXT, .Right),
+            color: .Some(app.look.color(app.look.MUTED)),
+        })
+        v.text_box("time", core.music.clock(t.duration_ms), .Fixed(48.0), .Hug, time)
+    }
+}
+
 priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let width = v.width() - app.look.SIDEBAR_W
     let inner = width - app.look.GAP * 2.0
     v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let .Some(c) = s.collection() else { return }
+        if !(s.sound is .Ready) {
+            setup(s, mut v)
+            return
+        }
+        let .Some(c) = s.collection() else {
+            now_page(s, inner, mut v)
+            return
+        }
         let tint = app.look.color(s.cover(c.art).tint)
         glow(tint, mut v)
         v.scroll(
@@ -398,7 +485,8 @@ pub fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.GROUND)) })
     v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         let cmd = ui.Mods { cmd: true }
-        v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle)
+        // Without sound there is nothing to pause, and the space belongs to the field for the key.
+        if s.sound is .Ready { v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle) }
         v.key(.Right, cmd, .Next)
         v.key(.Left, cmd, .Previous)
         let volume = s.player.volume
