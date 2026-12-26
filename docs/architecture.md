@@ -153,6 +153,11 @@ Presses come from a thread of the system, in a callback that may only hold plain
 the key to a pair of sockets and wakes the window, which reads it as `News.Key`. Nothing waits on
 either side.
 
+On a Mac, the red button and Cmd+W hide Lubdub, and the music goes on. A press on its icon in the Dock
+brings it back, and Cmd+Q ends it. Blood can hide a window too, but it cannot tell the red button
+from Cmd+Q yet, and does not show the window again. So `app.panel` gives the button the action of
+Cmd+H, and macOS does the rest. On Linux and Windows, closing the window ends Lubdub.
+
 Linux has MPRIS over D-Bus and Windows has System Media Transport Controls for the same purpose.
 Both fit behind the same service, `app.panel.Panel`, and are not built.
 

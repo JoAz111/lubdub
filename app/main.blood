@@ -305,6 +305,7 @@ priv bundle Everything = {
     app.panel.mac.Center,
     app.panel.mac.Names,
     app.panel.mac.Things,
+    app.panel.mac.Windows,
     app.platform.Rope,
     objc.BlockSys,
     objc.DarwinAutoreleasePool,

@@ -73,12 +73,26 @@ pub extern service Things {
     fn tie(to: Obj, name: objc.ObjcSel, what: Obj, policy: u64) = "objc_setAssociatedObject"
 }
 
+/// The app and its windows, as AppKit knows them.
+@target(os: "macos")
+pub extern service Windows {
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
+    @objc("sharedApplication") fn app(c: objc.ObjcClass) -> Option<Obj>
+    @objc("windows") fn all(app: Obj) -> Option<Obj>
+    @objc("count") fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") fn at(list: Obj, i: u64) -> Option<Obj>
+    @objc("standardWindowButton:") fn button(window: Obj, which: u64) -> Option<Obj>
+    @objc("setTarget:") fn set_target(button: Obj, target: Obj)
+    @objc("setAction:") fn set_action(button: Obj, action: objc.ObjcSel)
+}
+
 pub bundle Apple = {
     Center,
     Names,
     Things,
     app.platform.Rope,
     app.panel.Posix,
+    Windows,
     objc.AutoreleasePool,
     objc.BlockRuntime,
     objc.BlockSys,
@@ -109,6 +123,25 @@ pub fn listen(road: app.panel.Road, window: u64) needs { Apple } {
         answer(Center.next(all), .Next, road, window)
         answer(Center.previous(all), .Previous, road, window)
         answer(Center.seek(all), .Seek { ms: 0 }, road, window)
+    }
+}
+
+/// `NSWindowCloseButton`
+priv const CLOSE: u64 = 0
+
+/// The red button hides Lubdub and leaves the music alone, as in other players on a Mac. A press on
+/// its icon in the Dock brings it back, which macOS does by itself. Cmd+W presses the same button,
+/// and Cmd+Q still ends everything.
+pub fn stay() needs { Apple } {
+    objc.with_autorelease_pool() {
+        let .Some(app) = Windows.app(Windows.app_class()) else { return }
+        let .Some(all) = Windows.all(app) else { return }
+        for i in 0..Windows.count(all) {
+            let window = Windows.at(all, i) ?? continue
+            let button = Windows.button(window, CLOSE) ?? continue
+            Windows.set_target(button, app)
+            Windows.set_action(button, objc.Runtime.sel_register(c"hide:"))
+        }
     }
 }
 

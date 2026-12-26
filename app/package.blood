@@ -19,6 +19,9 @@ Package {
             "setObject:forKey:", "objectForKey:", "initWithBytes:length:encoding:",
             "numberWithDouble:", "dataWithBytes:length:", "initWithData:",
             "initWithBoundsSize:requestHandler:",
+            // The red button. See `app.panel.mac.stay`.
+            "sharedApplication", "windows", "count", "objectAtIndex:", "standardWindowButton:",
+            "setTarget:", "setAction:",
         ]
         macos: Link { frameworks: ["AppKit", "Foundation", "MediaPlayer"] }
     }
