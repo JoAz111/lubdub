@@ -189,7 +189,7 @@ pub fn Stage.advance(mut g: Stage, now_ms: u64) -> Vec<core.state.News> {
     if g.player.repeat is .One {
         g.player.anchor = core.player.Anchor { stamp_ms: now_ms, speed: 1.0 }
     } else { g.skip(now_ms) }
-    [g.snapshot(), .Soloist(.Queue { upcoming: g.queue.clone() })]
+    [g.snapshot(), g.next()]
 }
 
 priv fn Stage.obey(mut g: Stage, c: core.soloist.Command, now_ms: u64) -> Vec<core.state.News> {
@@ -219,9 +219,13 @@ priv fn Stage.obey(mut g: Stage, c: core.soloist.Command, now_ms: u64) -> Vec<co
         .Enqueue { uri } => g.queue.insert(0, song(number(uri))) catch { std.NotFound => return [] }
         .Activate => g.player.active = true
         .GetState => {}
-        .GetQueue => return [.Soloist(.Queue { upcoming: g.queue.clone() })]
+        .GetQueue => return [g.next()]
     }
-    [g.snapshot(), .Soloist(.Queue { upcoming: g.queue.clone() })]
+    [g.snapshot(), g.next()]
+}
+
+priv fn Stage.next(g: Stage) -> core.state.News {
+    .Soloist(.Queue { upcoming: g.queue.clone(), ends: g.queue.is_empty() })
 }
 
 /// Carries out one effect, except a cover, which is no news.
@@ -232,9 +236,12 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             let n = number(track)
             g.start(song(n), now_ms)
             g.queue = songs(n + 1, 10)
-            [g.snapshot(), .Soloist(.Queue { upcoming: g.queue.clone() })]
+            [g.snapshot(), g.next()]
         }
-        .PlayThese { uris } => g.obey(.Play { uri: uris[0].clone() }, now_ms)
+        .PlayThese { uris } => {
+            g.queue = [song(number(uri)) for uri in uris.slice(1, uris.len())]
+            g.obey(.Play { uri: uris[0].clone() }, now_ms)
+        }
         .FindAccount | .SignIn { .. } => [.Account(.SignedIn)]
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => {

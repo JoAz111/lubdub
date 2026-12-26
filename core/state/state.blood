@@ -7,8 +7,6 @@ pub const CONFIRM_MS: u64 = 1_500
 /// The most that may wait to be carried out. The window empties the outbox many times a second, so
 /// more than this is a mistake in our code.
 pub const OUTBOX_MAX: u64 = 4_096
-/// How many songs one request may start.
-priv const THESE_MAX: u64 = 100
 
 /// What the listener did.
 @derive(Eq, Show, std.Draw)
@@ -235,8 +233,9 @@ pub struct State {
     pub id: str = ""
     pub id_refused: bool = false
     pub trouble: Option<core.account.Trouble> = .None
-    /// The last song started here came from the liked songs. Soloist cannot tell.
-    pub from_liked: bool = false
+    /// The last song started here came from the liked songs, and these come next. Soloist cannot
+    /// tell.
+    pub run: Run = Run {}
     /// Where the seek bar is held.
     pub scrub: Option<u64> = .None
     /// When to stop waiting for Soloist to confirm.
@@ -280,7 +279,7 @@ pub fn State.plays(s: State, uri: str) -> bool {
         .List(.Playlist) | .List(.Album) | .List(.Artist) => true
         .List(.Liked) | .Song | .Episode | .Other => false
     }
-    s.from_liked && !elsewhere
+    s.run.is_on() && !elsewhere
 }
 
 /// A longer rest than this is cut into several.
@@ -319,7 +318,9 @@ pub fn State.is_sound(s: State) -> bool {
     let few = s.pledges.len() <= PLEDGES_MAX
     // An empty one could only be closed.
     let useful = if s.menu is .Some(m) { !m.deeds.is_empty() } else { true }
-    scrub_fits && songs_fit && still && full && short && few && useful && s.covers.is_sound()
+    let near = s.run.is_sound()
+    let fits = scrub_fits && songs_fit && s.covers.is_sound()
+    fits && near && still && full && short && few && useful
 }
 
 /// The only way into the outbox.

@@ -15,7 +15,8 @@ pub enum Event {
     Options { shuffle: bool, repeat: core.player.Repeat }
     Context { uri: str }
     Device { active: bool }
-    Queue { upcoming: Vec<core.music.Track> }
+    /// What comes next. It `ends` when nothing follows but what Spotify picks by itself.
+    Queue { upcoming: Vec<core.music.Track>, ends: bool }
     /// A command was passed on, which does not mean that it worked.
     Sent { command: str }
     Failed { why: str }
@@ -66,7 +67,7 @@ priv struct WirePosition {
     speed: Option<f64>,
 }
 @derive(std.Json) priv struct WireOptions { shuffle: Option<bool>, repeat: Option<str> }
-@derive(std.Json) priv struct WireEntry { item: Option<WireEntity> }
+@derive(std.Json) priv struct WireEntry { source: Option<str>, item: Option<WireEntity> }
 
 @derive(std.Json) priv struct WireQuality { tier: Option<str>, source_bit_depth: Option<u64> }
 
@@ -173,6 +174,9 @@ priv fn address(e: Option<WireEntity>) -> str {
     if e is .Some(w) { w.uri.clone() ?? "" } else { "" }
 }
 
+/// Soloist tells no more than this of what comes next, unless it is asked for more.
+priv const QUEUE_SHOWN: u64 = 10
+
 /// Reads one message from Soloist.
 pub fn read(json: str) -> Event fails { std.json.Bad } {
     let m = std.json.decode<WireMessage>(json)?
@@ -198,8 +202,17 @@ pub fn read(json: str) -> Event fails { std.json.Bad } {
         "device_changed" => .Device { active: m.is_active ?? false }
         "queue_changed" => {
             let upcoming: Vec<core.music.Track> = []
-            for entry in m.upcoming ?? [] { if track(entry.item) is .Some(t) { upcoming.push(t) } }
-            .Queue { upcoming }
+            let (listed, queued) = (false, 0u64)
+            for entry in m.upcoming ?? [] {
+                match entry.source.clone() ?? "" {
+                    "queue" => queued += 1,
+                    "autoplay" => {}
+                    _ => listed = true,
+                }
+                if track(entry.item) is .Some(t) { upcoming.push(t) }
+            }
+            // Behind a full message, there may be more.
+            .Queue { upcoming, ends: !listed && queued < QUEUE_SHOWN }
         }
         "command_result" => .Sent { command: m.command.clone() ?? "" }
         "error" => .Failed { why: m.message.clone() ?? "" }

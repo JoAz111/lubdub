@@ -1,0 +1,121 @@
+/// Playing the liked songs from one end to the other. Spotify starts no more than [[THESE_MAX]]
+/// songs at once and has no list of them that could start at a certain song. So it gets the first
+/// ones, and once those run out, the next ones go into its queue, a few at a time.
+namespace core.state
+
+/// How many songs one request may start.
+pub const THESE_MAX: u64 = 100
+/// How many of our songs wait in Spotify's queue. What the listener adds comes after them, so it
+/// must be few, and a hurried hand on "next" must not run past them.
+pub const AHEAD_MAX: u64 = 5
+
+pub struct Run {
+    /// All the songs, as the list has them. Empty when something else was started.
+    songs: Vec<str> = []
+    /// Those that Spotify got, in this round through the list.
+    given: std.Set<str> = std.Set.new()
+    /// The one that Spotify got last.
+    last: str = ""
+    /// Those of the first request that have not played yet.
+    left: std.Set<str> = std.Set.new()
+    /// Those in Spotify's queue, the next one first.
+    waiting: Vec<str> = []
+    /// What plays.
+    heard: str = ""
+    /// Whether Spotify plays these songs yet. Until then, it speaks of what played before.
+    begun: bool = false
+    /// Whether nothing is left of the first request.
+    over: bool = false
+    dice: std.rand.Rng = std.rand.seeded(0)
+}
+
+pub fn Run.is_on(r: Run) -> bool { !r.songs.is_empty() }
+
+/// The songs from `at` on, and the first ones to play. When the order is random, only the first
+/// one is certain, and every other song of the list may follow.
+pub fn Run.start(move songs: Vec<str>, at: u64, shuffle: bool, seed: u64) -> (Run, Vec<str>)
+    requires at < songs.len()
+{
+    let first = songs[at].clone()
+    let r = Run { songs, last: first.clone(), dice: std.rand.seeded(seed) }
+    r.given.insert(first.clone())
+    let these: Vec<str> = [first]
+    these.append_move(r.draw(THESE_MAX - 1, shuffle))
+    for uri in these { r.left.insert(uri.clone()) }
+    (r, these)
+}
+
+/// Up to `n` songs that did not play in this round.
+priv fn Run.draw(mut r: Run, n: u64, shuffle: bool) -> Vec<str> {
+    let from = if shuffle { 0 } else {
+        // Gone from the list meanwhile: then nobody knows what comes after it.
+        (r.songs.find_index({ uri => uri == r.last }) ?? r.songs.len()) + 1
+    }
+    let next: Vec<str> = []
+    for i in from..std.num.max(from, r.songs.len()) {
+        if shuffle && r.given.contains(r.songs[i]) { continue }
+        next.push(r.songs[i].clone())
+        if !shuffle && next.len() == n { break }
+    }
+    if shuffle { r.dice.shuffle(mut next[..]) }
+    next.truncate(n)
+    for uri in next {
+        r.given.insert(uri.clone())
+        r.last = uri.clone()
+    }
+    next
+}
+
+/// Spotify plays `uri` now.
+pub fn Run.hear(mut r: Run, uri: str) {
+    if !r.is_on() || uri == r.heard { return }
+    if !r.begun && !r.left.contains(uri) { return }
+    r.begun = true
+    r.heard = uri.clone()
+    if r.left.remove(uri) { return }
+    // Spotify may call a song by another address than we do. Then it is most likely the next one.
+    let gone = (r.waiting.find_index({ w => w == uri }) ?? 0) + 1
+    r.waiting = r.waiting.slice(std.num.min(gone, r.waiting.len()), r.waiting.len())
+}
+
+/// The songs that Spotify's queue needs now.
+priv fn Run.more(mut r: Run, shuffle: bool, repeat: bool) -> Vec<str> {
+    if !r.begun || !(r.over || r.left.is_empty()) { return [] }
+    let wanted = AHEAD_MAX.saturating_sub(r.waiting.len())
+    if wanted == 0 { return [] }
+    let next = r.draw(wanted, shuffle)
+    if next.is_empty() && repeat && r.waiting.is_empty() {
+        // Around once more. Not before the last one plays, so that it does not come twice.
+        r.given = std.Set.new()
+        r.given.insert(r.heard.clone())
+        r.last = ""
+        next = r.round(wanted, shuffle)
+    }
+    for uri in next { r.waiting.push(uri.clone()) }
+    next
+}
+
+/// The first songs of a new round.
+priv fn Run.round(mut r: Run, n: u64, shuffle: bool) -> Vec<str> {
+    if shuffle { return r.draw(n, true) }
+    let next = r.songs.slice(0, std.num.min(n, r.songs.len()))
+    for uri in next {
+        r.given.insert(uri.clone())
+        r.last = uri.clone()
+    }
+    next
+}
+
+/// The list as it is now. One that no longer has the song we are at is of no use.
+pub fn Run.renew(mut r: Run, tracks: Vec<core.music.Track>) {
+    if tracks.any({ t => t.uri == r.last }) { r.songs = [t.uri.clone() for t in tracks] }
+}
+
+pub fn Run.is_sound(r: Run) -> bool { r.waiting.len() <= AHEAD_MAX }
+
+/// Hands Spotify the next songs, when it needs some.
+priv fn go_on(mut s: State) {
+    if !(s.sound is .Ready) || !s.player.active || !s.plays(core.music.LIKED) { return }
+    let (shuffle, repeat) = (s.player.shuffle, s.player.repeat is .All)
+    for uri in s.run.more(shuffle, repeat) { send(mut s, .Soloist(.Enqueue { uri: uri.clone() })) }
+}

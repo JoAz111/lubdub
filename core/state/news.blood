@@ -8,6 +8,7 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
     if !(event is .Auth { .. } || s.sound is .Ready) { return }
     let before = song_uri(s)
     let waiting = s.confirm_by_ms.is_some()
+    let news = event is .State(_) | .Track(_)
     // "Sent" is no confirmation, and neither is what we cannot read.
     if !(event is .Sent { .. } | .Unknown { .. } | .Queue { .. }) { s.confirm_by_ms = .None }
     match move event {
@@ -29,8 +30,9 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         }
         .Context { uri } => s.player.context = uri
         .Device { active } => s.player.active = active
-        .Queue { upcoming } => {
+        .Queue { upcoming, ends } => {
             s.upcoming = upcoming
+            if s.run.begun && ends { s.run.over = true }
             check_menu(mut s)
         }
         // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
@@ -38,6 +40,14 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
         .Sent { .. } | .Unknown { .. } => {}
     }
+    if news {
+        let begun = s.run.begun
+        let uri = song_uri(s)
+        s.run.hear(uri)
+        // What we know of its queue is from before.
+        if s.run.begun && !begun { send(mut s, .Soloist(.GetQueue)) }
+    }
+    go_on(mut s)
     // A held seek bar belongs to the song it was taken from.
     if s.scrub is .Some(ms) {
         let same = s.player.track.is_some() && song_uri(s) == before
@@ -102,5 +112,6 @@ priv fn add_tracks(mut s: State, offset: u64, move tracks: Vec<core.music.Track>
     s.tracks.append_move(tracks)
     s.more = more
     s.load = .Ready
+    if !more && s.open() == core.music.LIKED && s.run.is_on() { s.run.renew(s.tracks) }
     check_menu(mut s)
 }

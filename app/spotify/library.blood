@@ -188,7 +188,11 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .PlayIn { context, track } => {
             start(d, std.json.encode(PlayIn { context_uri: context, offset: At { uri: track } }))?
         }
-        .PlayThese { uris } => start(d, std.json.encode(PlayThese { uris }))?
+        .PlayThese { uris } => {
+            // The first one first, even when the order is random.
+            let .Some(uri) = uris.get_cloned(0) else { return }
+            start(d, std.json.encode(PlayThese { uris, offset: At { uri } }))?
+        }
         .Keep { thing, on } => keep(d, shelf, thing, on)?
     }
 }
@@ -680,7 +684,7 @@ priv fn get_all(d: Desk, paths: Vec<str>) -> Vec<str>
 
 @derive(std.Json) priv struct At { uri: str }
 @derive(std.Json) priv struct PlayIn { context_uri: str, offset: At }
-@derive(std.Json) priv struct PlayThese { uris: Vec<str> }
+@derive(std.Json) priv struct PlayThese { uris: Vec<str>, offset: At }
 
 /// Starts songs on our own player, wherever the last one played.
 priv fn start(d: Desk, body: str) needs { Tools } fails { core.account.Trouble } {

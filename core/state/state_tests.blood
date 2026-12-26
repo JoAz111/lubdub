@@ -124,6 +124,146 @@ test "a song in a list starts through the Web API, inside its list" {
     assert !s.plays(core.music.LIKED)
 }
 
+/// As much of Spotify's player as the liked songs need.
+priv struct Spotify {
+    /// What the last request started, and where in it we are.
+    list: Vec<str> = []
+    at: u64 = 0
+    queue: Vec<str> = []
+    now: str = ""
+    heard: Vec<str> = []
+}
+
+/// Carries out what the window asked for, until it asks for nothing more.
+priv fn Spotify.serve(mut p: Spotify, mut s: State) {
+    for _ in 0..50u64 {
+        let asked = std.mem.take(mut s.outbox)
+        if asked.is_empty() { return }
+        for e in asked {
+            match e {
+                .PlayThese { uris } => {
+                    assert uris.len() <= THESE_MAX
+                    p.list = uris.clone()
+                    let dice = std.rand.seeded(uris.len())
+                    if s.player.shuffle { dice.shuffle(mut p.list[1..]) }
+                    p.at = 0
+                    p.queue = []
+                    p.now = p.list[0].clone()
+                    p.tell(mut s)
+                }
+                .Soloist(.Enqueue { uri }) => {
+                    p.queue.push(uri.clone())
+                    p.tell_queue(mut s)
+                }
+                .Soloist(.GetQueue) => p.tell_queue(mut s)
+                _ => {}
+            }
+        }
+    }
+    // It never stops asking.
+    assert false
+}
+
+priv fn Spotify.tell(mut p: Spotify, mut s: State) {
+    p.heard.push(p.now.clone())
+    // More than once, as Soloist does.
+    for _ in 0..2 { receive(mut s, .Soloist(.Track(.Some(song(p.now))))) }
+    p.tell_queue(mut s)
+}
+
+priv fn Spotify.tell_queue(p: Spotify, mut s: State) {
+    let ends = p.at + 1 >= p.list.len() && !(s.player.repeat is .All) && p.queue.len() < 10
+    receive(mut s, .Soloist(.Queue { upcoming: [], ends }))
+}
+
+/// Goes on to the next song. False when there is none.
+priv fn Spotify.next(mut p: Spotify, mut s: State) -> bool {
+    if p.queue.try_remove(0) is .Some(uri) { p.now = uri } else {
+        p.at += 1
+        if p.at == p.list.len() {
+            if !(s.player.repeat is .All) { return false }
+            p.at = 0
+        }
+        p.now = p.list[p.at].clone()
+    }
+    p.tell(mut s)
+    p.serve(mut s)
+    true
+}
+
+/// The window with `n` liked songs on it.
+priv fn liking(n: u64) -> State {
+    let s = playing()
+    s.player.active = true
+    s.library = [list(core.music.LIKED)]
+    update(mut s, .Open { uri: core.music.LIKED })
+    let tracks = [song("$i") for i in 0..n]
+    receive(mut s, .Tracks { visit: 1, offset: 0, tracks, more: false })
+    s.outbox = []
+    s
+}
+
+test "the liked songs play to the end, each once, however many there are" {
+    verify.property(seed: 5, trials: 60) { mut t =>
+        let n = 1 + t.pick(450)
+        let at = t.pick(n)
+        let shuffle = t.pick(2) == 1
+        let s = liking(n)
+        s.player.shuffle = shuffle
+        s.now_ms += t.pick(1_000)
+        let p = Spotify {}
+        update(mut s, .PlayRow { at })
+        p.serve(mut s)
+        for _ in 0..n + 10 { if !p.next(mut s) { break } }
+        let wanted = [ "$i" for i in at..n ]
+        if !shuffle { p.heard == wanted } else {
+            let all = std.Set.new<str>()
+            for uri in p.heard { all.insert(uri.clone()) }
+            p.heard[0] == "$at" && p.heard.len() == n && all.len() == n
+        }
+    }
+}
+
+test "with repeat on, the liked songs start again after the last one, not after the first hundred" {
+    let s = liking(230)
+    s.player.repeat = .All
+    let p = Spotify {}
+    update(mut s, .PlayRow { at: 40 })
+    p.serve(mut s)
+    for _ in 0..500u64 { assert p.next(mut s) }
+    assert p.heard == ["${(40 + i) % 230}" for i in 0..501u64]
+}
+
+test "what the listener adds to the queue plays, and the liked songs go on after it" {
+    let s = liking(130)
+    let p = Spotify {}
+    update(mut s, .PlayRow { at: 0 })
+    p.serve(mut s)
+    for _ in 0..105u64 { assert p.next(mut s) }
+    s.outbox.push(.Soloist(.Enqueue { uri: "mine" }))
+    p.serve(mut s)
+    for _ in 0..40u64 { if !p.next(mut s) { break } }
+    assert p.heard.len() == 131
+    p.heard.retain { uri => uri != "mine" }
+    assert p.heard == ["$i" for i in 0..130u64]
+}
+
+test "no liked song follows what was started elsewhere" {
+    let s = liking(130)
+    let p = Spotify {}
+    update(mut s, .PlayRow { at: 129 })
+    let _ = std.mem.take(mut s.outbox)
+    // Late news of what played before the press.
+    receive(mut s, .Soloist(.Queue { upcoming: [], ends: true }))
+    receive(mut s, .Soloist(.Track(.Some(song("old")))))
+    assert !s.run.begun && !s.run.over && s.outbox.is_empty()
+    update(mut s, .PlayRow { at: 28 })
+    p.serve(mut s)
+    receive(mut s, .Soloist(.Context { uri: "spotify:album:z" }))
+    for _ in 0..101u64 { if !p.next(mut s) { break } }
+    assert s.outbox.is_empty() && p.queue.is_empty() && p.heard.len() == 100
+}
+
 test "nothing repeats while nothing plays" {
     assert State {}.rest_ms().is_none()
     let s = playing()
@@ -322,12 +462,12 @@ test "the lines of an open menu stay in their place, and it closes when its butt
 
 test "a menu in the queue or in a list closes when another song moves to its place" {
     let s = playing()
-    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")] }))
+    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")], ends: false }))
     update(mut s, .Menu { spot: .Upcoming { at: 1 } })
     // The same queue once more moves nothing.
-    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")] }))
+    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")], ends: false }))
     assert s.menu.is_some()
-    receive(mut s, .Soloist(.Queue { upcoming: [song("c"), song("d")] }))
+    receive(mut s, .Soloist(.Queue { upcoming: [song("c"), song("d")], ends: false }))
     assert s.menu.is_none()
     s.library = [list("one")]
     update(mut s, .Open { uri: "one" })

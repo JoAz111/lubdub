@@ -105,8 +105,21 @@ test "an event from a newer Soloist is ignored, and broken text is an error" {
 test "the queue keeps its order" {
     let event = read(QUEUE.replace("SONG", SONG))?
     let uris: Vec<str> = []
-    if event is .Queue { upcoming } { for t in upcoming { uris.push(t.uri.clone()) } }
+    if event is .Queue { upcoming, .. } { for t in upcoming { uris.push(t.uri.clone()) } }
     assert uris == ["spotify:track:a", "spotify:track:z"]
+}
+
+priv fn ends(sources: [str]) -> bool {
+    let all = [r#"{"source": "S", "item": {"uri": "u"}}"#.replace("S", s) for s in sources]
+    let json = r#"{"type": "queue_changed", "upcoming": [ALL]}"#
+    (try read(json.replace("ALL", std.text.join(all, ",")))) is .Ok(.Queue { ends: true, .. })
+}
+
+test "the queue ends when only Spotify's own choice follows" {
+    assert ends([]) && ends(["autoplay"]) && ends(["queue", "autoplay"])
+    assert !ends(["queue", "context"]) && !ends(["something new"])
+    // The message is full, so the list may go on behind it.
+    assert !ends(["queue" for _ in 0..10u64])
 }
 
 test "commands are written as Soloist reads them" {

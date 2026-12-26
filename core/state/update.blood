@@ -39,9 +39,14 @@ priv fn play_row(mut s: State, at: u64) {
     if !(s.sound is .Ready) { return }
     let .Some(t) = s.tracks.get_cloned(at) else { return }
     s.trouble = .None
-    s.from_liked = s.open() == core.music.LIKED
+    s.run = Run {}
     // What a search found is no list that Spotify can start, and neither are the liked songs.
-    if s.from_liked || s.has_cards() {
+    if s.open() == core.music.LIKED {
+        let all = [t.uri.clone() for t in s.tracks]
+        let (run, uris) = Run.start(all, at, s.player.shuffle, s.now_ms)
+        s.run = run
+        send(mut s, .PlayThese { uris })
+    } else if s.has_cards() {
         let uris: Vec<str> = []
         for i in at..std.num.min(s.tracks.len(), at + THESE_MAX) {
             uris.push(s.tracks[i].uri.clone())
@@ -113,6 +118,7 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.pledges = []
     s.query = ""
     s.known = []
+    s.run = Run {}
     turn_to(mut s, .Home)
     s.history = []
 }
@@ -210,7 +216,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Search => search(mut s)
         .Back => go_back(mut s)
         .PlayAll => if s.collection() is .Some(list) && !(list.kind() is .Liked) {
-            s.from_liked = false
+            s.run = Run {}
             press(mut s, .Play { uri: list.uri })
         }
         .Account(about) => update_account(mut s, about)

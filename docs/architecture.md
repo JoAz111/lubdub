@@ -139,8 +139,16 @@ go through the Web API. That call needs Soloist's Connect device ID, found once 
 account's device list, and looked up again when Spotify no longer knows it. Two computers that both
 run Lubdub have the same name, and the first one listed gets the song.
 
-Liked songs are no list that the Web API can start, so it gets up to 100 songs from the pressed one
-on. Soloist can't tell that they came from there, so `core.state` remembers it.
+The Web API can start the liked songs only from the top, never at a certain song. So it gets up to
+100 songs from the pressed one on, and `core/state/run.blood` remembers the whole list. Once those
+songs are used up, the next ones go into Soloist's queue, five at a time, until the list ends. Three
+things follow from that:
+
+- **Shuffle:** Lubdub picks the songs from the whole list, and Spotify only orders the first 100.
+- **Repeat:** the list starts again after its last song, which Spotify alone would do after 100.
+- **The queue:** what the listener adds late in the list waits for up to five liked songs.
+
+It works only while Lubdub runs, and stops as soon as an album, a playlist or an artist plays.
 
 ## Media keys and the system's panel
 
