@@ -229,6 +229,8 @@ Blood lets tests swap out services, which suits this app:
 - Replay recorded Soloist events through `core.state` and check the state.
 - A fake Web API covers paging, 401, 429 and out-of-order answers.
 - Views run without a window using `ui.Scene` and `ui.FakeShell`.
+- `ui.lint_layout` and `ui.lint_contrast` look at every page in three sizes for parts that overlap or
+  are cut off, targets too small to hit, and text too faint to read.
 - Recorded data must have account details removed before it is committed.
 
 ## Decisions
@@ -269,6 +271,26 @@ and a new connection for each cover. If that shows in a long library, fetch seve
 
 Systol is the better base, but we want a different look and live updates from Soloist. Both are
 MIT, so code can be reused with its notice in `NOTICE.md`.
+
+## What Blood already has
+
+Looked at on 26 December 2026, in v0.0.23.
+
+| Part of Blood | For us |
+|---|---|
+| `ui.lint_layout`, `ui.lint_contrast` | Used in the tests |
+| `image.resample` | Used for covers |
+| `ui.tokens.meets_aa` | Used to darken a cover's color |
+| `View.vp` | Used instead of `View.width`, which builds the whole window again on every resize |
+| `fuzzy` | Next: search your own library while you type, without asking Spotify |
+| `objc` | Next: media keys on the Mac without any C |
+| `ui.kit` tooltips and menus | Next: names for the buttons, and actions for a song |
+| `ui.web` | Later: the demo in a browser |
+| `WindowHost.post_event` | Could replace `app.bell`, but Blood does not let threads share `WindowHost` |
+| `cache` | No: a cover that is still loading must not be thrown out, and `Lru` cannot be told so |
+| `ui.desktop` credentials | No: macOS would ask for the password after every new version of an unsigned app |
+| `ui.kit.slider` | No: it cannot tell a drag that was let go from one that was called off |
+| `http.tls` | No: Blood's TLS is not audited |
 
 ## Milestones
 

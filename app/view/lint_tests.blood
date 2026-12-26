@@ -1,0 +1,42 @@
+/// Blood's own checks of a drawn window, on every page and in three sizes. They see what a picture
+/// shows: parts that overlap or are cut off, targets too small to hit, and text too faint to read.
+namespace app.view
+
+/// The smallest window we allow, the first one, and a full screen.
+priv const SIZES: [(f32, f32); 3] = [(860.0, 540.0), (1160.0, 760.0), (1728.0, 1080.0)]
+
+/// Everything wrong with how `s` is drawn, one line each.
+priv fn flaws(move s: core.state.State, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (w, h) in SIZES {
+        s.sight.h = h
+        let scene = ui.Scene.open<core.state.Msg>(1024, w, h)
+        let sh = ui.FakeShell {}
+        for _ in 0..2 { let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+        let found = ui.lint_layout(scene, ui.LayoutLintConfig { check_text_below_6pt: true })
+        ui.lint_contrast(scene, ui.ContrastConfig {}, mut found)
+        for f in found {
+            let r = f.rect
+            let at = "${r.x},${r.y} ${r.w}x${r.h}"
+            let how = "${f.detail} (${f.measured}, limit ${f.limit})"
+            out.push("$name ${w}x$h ${f.rule.slug()} at $at: $how")
+        }
+    }
+    out
+}
+
+test "every page is laid out well and can be read, in every size" {
+    let (s, stage) = house()
+    let all = flaws(s.clone(), "list")
+    core.state.update(mut s, .SearchText { text: "o" })
+    core.state.update(mut s, .Search)
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "search"))
+    core.state.update(mut s, .Open { uri: "spotify:artist:2" })
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "artist"))
+    core.state.update(mut s, .ShowNow)
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "now"))
+    assert std.text.join(all, "\n") == ""
+}

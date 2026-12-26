@@ -7,7 +7,7 @@ pub const RAISED: u32 = 0x242129
 pub const LINE: u32 = 0x2a2730
 pub const INK: u32 = 0xf5f3f7
 pub const MUTED: u32 = 0xa19ca8
-pub const FAINT: u32 = 0x77727f
+pub const FAINT: u32 = 0x86818e
 pub const WRONG: u32 = 0xe5686f
 /// Spotify green would say that we are Spotify. This is the green of our own icon.
 pub const GREEN: u32 = 0x22d874
@@ -29,8 +29,6 @@ pub const RADIUS_SMALL: f32 = 4.0
 pub const RADIUS: f32 = 8.0
 
 pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
-
-priv fn channel(rgb: u32, shift: u32) -> u64 { (rgb >> shift & 255).to_u64() }
 
 /// The color a cover lends to its page: the average, where vivid pixels count more. Darkened
 /// until white text can be read on it.
@@ -56,31 +54,12 @@ pub fn tint(pixels: [u8]) -> u32 {
         let g = channel_at(green / weight, top, level)
         let b = channel_at(blue / weight, top, level)
         rgb = r << 16 | g << 8 | b
-        if contrast(0xffffff, rgb) >= READABLE { break }
+        if ui.tokens.meets_aa(0xffffff, rgb) { break }
     }
     rgb
 }
 
-/// Enough contrast for body text.
-pub const READABLE: f64 = 4.5
-
 /// One channel, where the strongest one becomes `level`.
 priv fn channel_at(part: u64, top: u64, level: u64) -> u32 {
     std.num.min(part * level / top, 255).to_u32()
-}
-
-/// How well text of one color can be read on another: 1 is not at all, 4.5 is enough for body text.
-pub fn contrast(a: u32, b: u32) -> f64 {
-    let (x, y) = (luminance(a), luminance(b))
-    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
-}
-
-priv fn luminance(rgb: u32) -> f64 {
-    let (r, g, b) = (linear(channel(rgb, 16)), linear(channel(rgb, 8)), linear(channel(rgb, 0)))
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-priv fn linear(c: u64) -> f64 {
-    let x = c.to_f64() / 255.0
-    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
 }

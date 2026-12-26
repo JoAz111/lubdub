@@ -351,7 +351,7 @@ priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.st
 }
 
 priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
-    let width = v.width() - app.look.SIDEBAR_W
+    let width = v.vp().w - app.look.SIDEBAR_W
     let inner = width - app.look.GAP * 2.0
     v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if !(s.sound is .Ready) {
@@ -440,7 +440,7 @@ priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
     let p = s.player
     let wing: f32 = 260.0
-    let middle = v.width() - wing * 2.0 - 40.0
+    let middle = v.vp().w - wing * 2.0 - 40.0
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed(app.look.BAR_H), style: ground }) { mut v =>
         v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
         v.row(

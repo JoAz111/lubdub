@@ -20,6 +20,8 @@ wrong in general, change the rule and its test. Never work around it.
 
 Before you build something, look for it: `blood guide TOPIC`, `blood map --sig 'std.*'`,
 `blood show NAME`. The compiler version is pinned, so trust these over memory.
+Blood's own packages are listed in `blood guide packages`, and many jobs are done there already.
+Measure before swapping our code for theirs: `docs/architecture.md` lists what we looked at.
 
 - A value with a rule is a type: `type Percent = u64 where self <= 100`. Then no one checks it twice.
 - Derive it: `cli.Command` for arguments, `std.Json` for JSON, `std.Draw` for random test input,
@@ -45,6 +47,7 @@ Before you build something, look for it: `blood guide TOPIC`, `blood map --sig '
 
 - A bug gets a test that fails first.
 - Prefer one random test over ten examples: `verify.property`, with `t.draw<T>()`.
+- A new page goes into `app/view/lint_tests.blood`, where Blood checks its layout and contrast.
 - Tests do not see the picture. After any change to drawing or to `main`, look at one:
   `blood run --release app.main -- --demo --shot FILE`.
 

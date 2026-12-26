@@ -80,10 +80,10 @@ test "the shortcut leads to the search field, and what is typed there is only a 
 test "white text can be read on the color of every cover" {
     for i in 0..9u64 {
         let tint = app.look.tint(app.demo.paint("demo:$i"))
-        assert app.look.contrast(0xffffff, tint) >= app.look.READABLE
+        assert ui.tokens.meets_aa(0xffffff, tint)
     }
     let white: Vec<u8> = Vec.filled(4_000, 255)
-    assert app.look.contrast(0xffffff, app.look.tint(white)) >= app.look.READABLE
+    assert ui.tokens.meets_aa(0xffffff, app.look.tint(white))
 }
 
 test "a list of ten thousand songs describes only what is in sight, from top to end" {

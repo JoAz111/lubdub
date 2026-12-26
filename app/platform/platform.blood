@@ -6,12 +6,10 @@ namespace app.platform
 @derive(Eq, Show)
 pub struct Folders { pub data: str, pub cache: str }
 
-priv fn home() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") }
-
 pub fn folders() -> Option<Folders> needs { std.sys.Env } {
     match std.os.target() {
         .MacOs => {
-            let at = "${home()?}/Library"
+            let at = "${std.sys.home_dir()?}/Library"
             .Some(Folders { data: "$at/Application Support/Lubdub", cache: "$at/Caches/Lubdub" })
         }
         .Windows => {
@@ -28,7 +26,7 @@ pub fn folders() -> Option<Folders> needs { std.sys.Env } {
 
 priv fn linux_folder(name: str, usual: str) -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var_non_empty(name) is .Some(at) { return .Some("$at/lubdub") }
-    .Some("${home()?}/$usual/lubdub")
+    .Some("${std.sys.home_dir()?}/$usual/lubdub")
 }
 
 /// The name of Soloist's program.

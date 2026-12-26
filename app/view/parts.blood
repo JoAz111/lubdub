@@ -83,6 +83,8 @@ priv fn play_button(
     let hit = v.style(ui.Style {
         font: ui.Font.sized(0.0, 0),
         corners: .Circle,
+        // The label is only heard, never seen.
+        text_align: .Some(.Center),
         focus_for: v.scope_id().child(key).child("hit"),
         bg: .Some(c),
         hover_bg: .Some(ui.Color.mix_srgb(c, app.look.color(0xffffff), 0.14)),
