@@ -1,0 +1,110 @@
+namespace vein.app
+
+fn song(name: str) -> vein.music.Track { vein.music.Track { uri: name.clone(), title: name.clone(), duration_ms: 200_000 } }
+
+fn playing() -> State {
+    let s = State { now_ms: 10_000 }
+    s.player = vein.player.Player { status: .Playing, track: .Some(song("a")), volume: 50, anchor: vein.player.Anchor { position_ms: 5_000, stamp_ms: 10_000, speed: 1.0 } }
+    s
+}
+
+fn asks_state(s: State) -> bool { s.outbox.contains(Effect.Soloist(.GetState)) }
+
+test "the position follows from the last anchor and stops at the end" {
+    let s = playing()
+    s.now_ms = 12_500
+    assert s.position() == 7_500
+    s.now_ms = 900_000
+    assert s.position() == 200_000
+}
+
+test "a pause shows at once and the position stands still" {
+    let s = playing()
+    s.now_ms = 11_000
+    update(mut s, .Toggle)
+    assert s.outbox == [Effect.Soloist(.Pause)] && !s.player.is_playing()
+    s.now_ms = 60_000
+    assert s.position() == 6_000
+}
+
+test "without a confirmation we ask Soloist once, and its answer wins" {
+    let s = playing()
+    update(mut s, .Toggle)
+    s.outbox = []
+    // Passed on is not done.
+    receive(mut s, .Soloist(.Sent { command: "pause" }))
+    s.now_ms += CONFIRM_MS
+    update(mut s, .Tick)
+    assert s.outbox == [Effect.Soloist(.GetState)]
+    s.outbox = []
+    update(mut s, .Tick)
+    assert s.outbox.is_empty()
+    receive(mut s, .Soloist(.State(playing().player)))
+    assert s.player.is_playing()
+}
+
+test "signed out, an error does not make us ask forever" {
+    let s = State {}
+    receive(mut s, .Soloist(.Failed { why: "command requires authentication" }))
+    assert !asks_state(s)
+    s.player.track = .Some(song("a"))
+    update(mut s, .Toggle)
+    receive(mut s, .Soloist(.Failed { why: "no" }))
+    assert asks_state(s)
+    s.outbox = []
+    receive(mut s, .Soloist(.Failed { why: "command requires authentication" }))
+    assert !asks_state(s)
+}
+
+test "a late answer for a page that was left is dropped" {
+    let s = State {}
+    update(mut s, .Open { uri: "one" })
+    update(mut s, .Open { uri: "two" })
+    receive(mut s, .Tracks { visit: 1, tracks: [song("old")] })
+    assert s.tracks.is_empty() && s.load is .Waiting
+    receive(mut s, .LoadFailed { visit: 1 })
+    assert s.load is .Waiting
+    receive(mut s, .Tracks { visit: 2, tracks: [song("new")] })
+    assert s.tracks[0].uri == "new" && s.load is .Ready
+}
+
+test "dragging the seek bar sends one seek, when it is let go" {
+    let s = playing()
+    for ms in [20_000u64, 40_000, 999_000] { update(mut s, .Scrub { ms }) }
+    assert s.outbox.is_empty() && s.position() == 200_000
+    update(mut s, .Scrub { ms: 60_000 })
+    update(mut s, .Drop)
+    assert s.outbox == [Effect.Soloist(.Seek { ms: 60_000 })] && s.position() == 60_000
+}
+
+test "dragging the volume leaves only its last value to send" {
+    let s = playing()
+    for percent in [51u64, 60, 70] { update(mut s, .Volume { percent }) }
+    assert s.outbox == [Effect.Soloist(.Volume { percent: 70 })] && s.player.volume == 70
+}
+
+test "a song in a list starts through the Web API, inside its list" {
+    let s = playing()
+    update(mut s, .Open { uri: "list" })
+    receive(mut s, .Tracks { visit: 1, tracks: [song("x"), song("y")] })
+    s.outbox = []
+    update(mut s, .PlayRow { at: 1 })
+    update(mut s, .PlayRow { at: 9 })
+    assert s.outbox == [Effect.PlayIn { context: "list", track: "y" }]
+}
+
+test "nothing repeats while nothing plays" {
+    assert State {}.rest_ms().is_none()
+    let s = playing()
+    s.now_ms = 10_300
+    assert s.rest_ms() == .Some(700)
+}
+
+test "each cover is asked for once" {
+    let s = State {}
+    let list = vein.music.Collection { uri: "l", art: "c" }
+    receive(mut s, .Library { items: [list.clone(), list] })
+    let n: u64 = 0
+    for e in s.outbox { if e is .LoadCover { .. } { n += 1 } }
+    assert n == 1
+}

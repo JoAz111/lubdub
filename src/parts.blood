@@ -1,0 +1,103 @@
+/// The parts every screen is made of. Some are adapted from Systol (see NOTICE.md).
+namespace vein.view
+
+priv fn font(size: f32, face: u8 = vein.look.TEXT) -> ui.Font { ui.Font.sized(size, face) }
+
+priv fn ink(mut v: ui.View<vein.app.Msg>, f: ui.Font, rgb: u32) -> ui.StyleId { v.style(ui.Style { font: f, color: .Some(vein.look.color(rgb)) }) }
+
+/// `text` cut to one line of `width` points, with an ellipsis when it had to be cut.
+priv fn fit(mut v: ui.View<vein.app.Msg>, text: str, width: f32, f: ui.Font) -> str {
+    if v.measure_text(text, f) <= width { return text.clone() }
+    let lo: u64 = 0
+    let hi = text.len()
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo { break }
+        if v.measure_text("${text[0..mid]}…", f) <= width { lo = mid } else { hi = mid - 1 }
+    }
+    "${text[0..text.floor_char_boundary(lo)].trim()}…"
+}
+
+priv fn line(mut v: ui.View<vein.app.Msg>, key: str, text: str, width: f32, f: ui.Font, rgb: u32) {
+    let shown = fit(mut v, text, width, f)
+    let st = ink(mut v, f, rgb)
+    v.text(key, shown, st)
+}
+
+/// A button that is only a symbol. `label` is what a screen reader says.
+priv fn symbol(mut v: ui.View<vein.app.Msg>, key: str, name: str, label: str, box: f32, size: f32, rgb: u32, move msg: vein.app.Msg) {
+    let c = vein.look.color(vein.look.INK)
+    let hit = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0), radius: 8.0, focus_for: v.scope_id().child(key).child("hit")
+        bg: .Some(c.with_alpha(0.0)), hover_bg: .Some(c.with_alpha(0.08)), pressed_bg: .Some(c.with_alpha(0.16))
+    })
+    v.stack(key, ui.Box { w: .Fixed(box), h: .Fixed(box) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+        mark(mut v, name, box * 0.75, size, rgb)
+    }
+}
+
+/// A symbol in the middle of its box, which lets presses through.
+priv fn mark(mut v: ui.View<vein.app.Msg>, name: str, box: f32, size: f32, rgb: u32) {
+    v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        v.system_symbol("s", name, box, size, 2, .Color { color: vein.look.color(rgb) })
+    }
+}
+
+/// The round button that starts and stops.
+priv fn play_button(mut v: ui.View<vein.app.Msg>, key: str, playing: bool, label: str, side: f32, ground: u32, front: u32, move msg: vein.app.Msg) {
+    let c = vein.look.color(ground)
+    let hit = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0), corners: .Circle, focus_for: v.scope_id().child(key).child("hit"), bg: .Some(c)
+        hover_bg: .Some(ui.Color.mix_srgb(c, vein.look.color(0xffffff), 0.14)), pressed_bg: .Some(ui.Color.mix_srgb(c, vein.look.color(0), 0.18))
+    })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+        mark(mut v, if playing { "pause.fill" } else { "play.fill" }, side * 0.7, side * 0.4, front)
+    }
+}
+
+/// A cover, whole and square. Nothing is ever drawn over it: Spotify's rules forbid that.
+priv fn cover(mut v: ui.View<vein.app.Msg>, s: vein.app.State, key: str, url: str, side: f32, radius: f32) {
+    let c = s.cover(url)
+    let empty = c.image == 0
+    let box = v.style(ui.Style { radius, clip_children: true, bg: if empty { .Some(vein.look.color(vein.look.RAISED)) } else { .None } })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: box }) { mut v =>
+        v.decorative()
+        if !empty { v.image("art", ui.Size { w: side, h: side }, ui.ImageId { raw: c.image }) }
+    }
+}
+
+/// A thin bar to press or drag. `pick` gets 0.0 to 1.0.
+priv fn slider(mut v: ui.View<vein.app.Msg>, key: str, label: str, value: str, ratio: f32, width: f32, move back: vein.app.Msg, move ahead: vein.app.Msg, pick: f32 -> vein.app.Msg, drop: Option<vein.app.Msg>, cancel: Option<vein.app.Msg>) {
+    let r = ui.clamp01(ratio)
+    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), focus_for: v.scope_id().child(key).child("hit") })
+    let track = v.style(ui.Style { radius: 2.0, bg: .Some(vein.look.color(vein.look.INK).with_alpha(0.16)) })
+    let fill = v.style(ui.Style { radius: 2.0, bg: .Some(vein.look.color(vein.look.INK)) })
+    let knob = v.style(ui.Style { corners: .Circle, bg: .Some(vein.look.color(vein.look.INK)), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(20.0) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, hit, pick(r))
+        v.describe(0, value)
+        v.on_drag({ ev =>
+            match ev.kind {
+                .Cancel => cancel.clone()
+                .End => drop.clone()
+                .Start | .Move => if ev.rect.w > 0.0 { Option.Some(pick(ui.clamp01((ev.x - ev.rect.x) / ev.rect.w))) } else { .None }
+            }
+        })
+        v.on_key(.Left, ui.Mods {}, move back)
+        v.on_key(.Right, ui.Mods {}, move ahead)
+        v.col("paint", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.decorative()
+            v.stack("bar", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
+                v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track })
+                if r > 0.0 { v.rect("fill", ui.Box { w: .Fixed(std.num.max(width * r, 4.0)), h: .Fill, style: fill }) }
+            }
+        }
+        v.row("grip", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: (width - 12.0) * r, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.rect("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: knob })
+        }
+    }
+}

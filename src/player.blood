@@ -1,0 +1,50 @@
+/// What plays, and where in the song it is. Soloist owns these facts; this is our copy of them.
+namespace vein.player
+
+@derive(Copy, Eq, Show) pub enum Status { Idle, Playing, Paused, Buffering }
+@derive(Copy, Eq, Show) pub enum Repeat { Off, All, One }
+
+pub fn Repeat.next(r: Repeat) -> Repeat { match r { .Off => .All, .All => .One, .One => .Off } }
+
+/// A position that was true at one moment. The position now follows from it, so nobody has to ask.
+@derive(Copy, Eq, Show)
+pub struct Anchor {
+    pub position_ms: u64 = 0
+    /// Wall-clock time of that moment.
+    pub stamp_ms: u64 = 0
+    /// 0 while nothing moves.
+    pub speed: f64 = 0.0
+}
+
+/// The position at `now_ms`, never past `length_ms`. A length of 0 is unknown.
+pub fn Anchor.at(a: Anchor, now_ms: u64, length_ms: u64) -> u64 {
+    let gone = now_ms.saturating_sub(a.stamp_ms).to_f64() * std.num.max(a.speed, 0.0)
+    let position = a.position_ms + gone.to_u64()
+    if length_ms == 0 { position } else { std.num.min(position, length_ms) }
+}
+
+@derive(Eq, Show)
+pub struct Player {
+    pub status: Status = .Idle
+    pub track: Option<vein.music.Track> = .None
+    /// The playlist or album the song plays from, or empty.
+    pub context: str = ""
+    pub anchor: Anchor = Anchor {}
+    pub volume: u64 = 0
+    pub shuffle: bool = false
+    pub repeat: Repeat = .Off
+    /// Whether this Mac is the device that plays.
+    pub active: bool = false
+}
+
+/// Buffering counts: the listener asked for sound, and the button must offer a pause.
+pub fn Player.is_playing(p: Player) -> bool { p.status is .Playing | .Buffering }
+
+pub fn Player.length_ms(p: Player) -> u64 { if p.track is .Some(t) { t.duration_ms } else { 0 } }
+
+pub fn Player.position(p: Player, now_ms: u64) -> u64 { p.anchor.at(now_ms, p.length_ms()) }
+
+/// Fixes the position at `now_ms`, for a change that is shown before Soloist confirms it.
+pub fn Player.hold(mut p: Player, now_ms: u64, speed: f64) {
+    p.anchor = Anchor { position_ms: p.position(now_ms), stamp_ms: now_ms, speed }
+}
