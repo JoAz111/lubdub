@@ -1,0 +1,261 @@
+/// The rules a machine can hold us to and Blood itself does not. Pure: text in, findings out.
+namespace check
+
+pub const MAX_LINE: u64 = 100
+pub const MAX_FUNCTION: u64 = 70
+pub const MAX_FILE_BYTES: u64 = 1 << 20
+
+@derive(Copy, Eq, Show, std.Name)
+pub enum Rule {
+    LongLine
+    LongFunction
+    CrowdedLine
+    UnboundedLoop
+    MissingIntro
+    UnmarkedItem
+    ShortName
+    /// There is a newer or shorter way to write it: a row of [[IDIOMS]].
+    Unidiomatic { row: u64 }
+    JunkDrawer
+    OutsideInCore
+    SystemCode
+    LooseWhitespace
+    Secret
+    Personal
+    PrivateWord
+    LargeFile
+    ForbiddenFile
+    BadException
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+    pub rule: Rule
+    pub path: str
+    /// Counted from 1. 0 is the whole file.
+    pub line: u64 = 0
+}
+
+/// What not to write, and what Blood has instead. From its own style guide.
+priv const IDIOMS: [(str, str); 16] = [
+    ("Option.Some {", ".Some(x)"),
+    ("Result.Ok {", ".Ok(x)"),
+    ("Result.Err {", ".Err(e)"),
+    ("std.Vec", "Vec"),
+    ("std.Option", "Option"),
+    ("std.Result", "Result"),
+    ("std.sync.Shared", "Shared"),
+    ("std.sync.Mutex", "Mutex"),
+    ("std.text.trim(", "s.trim()"),
+    ("std.os.target_os(", "std.os.target()"),
+    ("std.sys.Clock = ", "provide { Layer } without the service"),
+    ("Vec.new<", "[]"),
+    ("return ()", "return"),
+    ("break ()", "break"),
+    ("(|", "a closure in braces: { x => .. }"),
+    (", |", "a closure in braces: { x => .. }"),
+]
+
+/// What is wrong, and what to do about it.
+pub fn Rule.advice(rule: Rule) -> str {
+    match rule {
+        .LongLine => "over $MAX_LINE characters. Break the line, or name a part of it"
+        .LongFunction => "over $MAX_FUNCTION lines. Split it where the subject changes"
+        .CrowdedLine => "two statements on one line. Give each its own"
+        .UnboundedLoop => "no stated end. Put `// Ends: ...` above it, or use `for` over a range"
+        .MissingIntro => "no introduction. Start the file with `///` and say what it is for"
+        .UnmarkedItem => "neither `pub` nor `priv`. Say which"
+        .ShortName => "a cut-off name. Write Options, Config, Context or Error in full"
+        .Unidiomatic { row } => "write ${IDIOMS[row].1} and not `${IDIOMS[row].0}`"
+        .JunkDrawer => "a folder or file without a subject. Name it after what it holds"
+        .OutsideInCore => "the core reaches outside. Ask with an `Effect`, and answer with `News`"
+        .SystemCode => "code for one system. Move it to `app/platform/`"
+        .LooseWhitespace => "a tab, or spaces at the end. Remove them"
+        .Secret => "looks like a secret. Remove it, and replace it where it was issued"
+        .Personal => "a home folder or a personal address. Use a neutral example"
+        .PrivateWord => "a word from this computer's private list. Reword it"
+        .LargeFile => "over 1 MB. Keep it out of the repository"
+        .ForbiddenFile => "never belongs here: Soloist, keys and local settings stay outside"
+        .BadException => "use `rule path reason`, and remove a line that excuses nothing"
+    }
+}
+
+/// Everything wrong with one file. `private_words` are lowercase.
+pub fn inspect(path: str, text: str, private_words: Vec<str>) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    if text.len() > MAX_FILE_BYTES { found.push(Finding { rule: .LargeFile, path: path.clone() }) }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let at = i + 1
+        if leaks_secret(lines[i]) { report(mut found, .Secret, path, at) }
+        if is_personal(lines[i]) { report(mut found, .Personal, path, at) }
+        if names_private(lines[i], private_words) { report(mut found, .PrivateWord, path, at) }
+    }
+    if path.ends_with(".blood") { inspect_blood(mut found, path, text) }
+    found
+}
+
+/// Whether a file may exist here at all, whatever is in it.
+pub fn inspect_path(path: str) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    let forbidden = leaf == ".env" || leaf.starts_with(".env.") || leaf == "soloist"
+        || leaf == "soloist.exe" || leaf.starts_with("soloist_release_")
+    for ending in [".key", ".pem", ".p8", ".p12"] {
+        if leaf.ends_with(ending) { forbidden = true }
+    }
+    if forbidden { report(mut found, .ForbiddenFile, path, 0) }
+    for part in parts {
+        let name = part.replace(".blood", "")
+        for vague in ["util", "utils", "helpers", "common", "misc", "shared"] {
+            if name == vague { report(mut found, .JunkDrawer, path, 0) }
+        }
+    }
+    found
+}
+
+priv fn report(mut found: Vec<Finding>, rule: Rule, path: str, line: u64) {
+    found.push(Finding { rule, path: path.clone(), line })
+}
+
+priv fn inspect_blood(mut found: Vec<Finding>, path: str, text: str) {
+    let lines = text.lines()
+    let code = mask(text).lines()
+    assert code.len() == lines.len()
+    let is_test = path.ends_with("_tests.blood")
+    if !is_test && !text.starts_with("///") { report(mut found, .MissingIntro, path, 0) }
+    // Line of the function that is open, or 0.
+    let opened: u64 = 0
+    for i in 0..lines.len() {
+        let at = i + 1
+        let line = code[i]
+        if character_count(lines[i]) > MAX_LINE { report(mut found, .LongLine, path, at) }
+        if lines[i].contains("\t") || lines[i].ends_with(" ") {
+            report(mut found, .LooseWhitespace, path, at)
+        }
+        if is_crowded(line) { report(mut found, .CrowdedLine, path, at) }
+        if starts_loop(line) && !(i > 0 && lines[i - 1].trim().starts_with("// Ends: ")) {
+            report(mut found, .UnboundedLoop, path, at)
+        }
+        if is_unmarked(line) { report(mut found, .UnmarkedItem, path, at) }
+        if has_short_name(line) { report(mut found, .ShortName, path, at) }
+        for row in 0..IDIOMS.len() {
+            if line.contains(IDIOMS[row].0) { report(mut found, .Unidiomatic { row }, path, at) }
+        }
+        if path.starts_with("core/") && !is_test && reaches_outside(line) {
+            report(mut found, .OutsideInCore, path, at)
+        }
+        if !path.starts_with("app/platform/") && is_for_one_system(line) {
+            report(mut found, .SystemCode, path, at)
+        }
+        if starts_function(line) { opened = if line.trim_end().ends_with("}") { 0 } else { at } }
+        if line.starts_with("}") && opened > 0 {
+            if at - opened + 1 > MAX_FUNCTION { report(mut found, .LongFunction, path, opened) }
+            opened = 0
+        }
+    }
+}
+
+priv fn character_count(line: str) -> u64 {
+    let count: u64 = 0
+    // Every byte but the later ones of a character: those start with the bits 10.
+    for b in std.bytes.of_str(line) { if b & 0xc0 != 0x80 { count += 1 } }
+    count
+}
+
+priv fn starts_function(line: str) -> bool {
+    line.starts_with("pub fn ") || line.starts_with("priv fn ") || line.starts_with("fn ")
+        || line.starts_with("test ")
+}
+
+priv fn starts_loop(line: str) -> bool {
+    let code = line.trim()
+    code.starts_with("while ") || code.starts_with("loop ") || code.contains(" loop {")
+        || code.contains("{ while ")
+}
+
+/// A `;` with more behind it. In `[str; 14]` it belongs to the type.
+priv fn is_crowded(line: str) -> bool {
+    let depth: u64 = 0
+    for b in std.bytes.of_str(line.trim_end()) {
+        if b == '[' { depth += 1 }
+        if b == ']' { depth = depth.saturating_sub(1) }
+        if b == ';' && depth == 0 { return true }
+    }
+    false
+}
+
+priv fn is_unmarked(line: str) -> bool {
+    for item in ["fn ", "struct ", "enum ", "const ", "service ", "layer "] {
+        if line.starts_with(item) || (line.starts_with("@") && line.contains(") $item")) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_short_name(line: str) -> bool {
+    for name in ["Opts", "Cfg", "Ctx", "Err"] {
+        for after in [" ", "{", ",", ")", ">", "."] {
+            if line.contains("$name$after") && !line.contains(".$name$after") { return true }
+        }
+    }
+    false
+}
+
+/// The compiler lets `needs { std.sys.Clock }` pass in a package with `caps: []`.
+priv fn reaches_outside(line: str) -> bool {
+    for name in ["std.sys.", "std.os.", "std.perf.", "ui."] {
+        if line.starts_with(name) || line.contains(" $name") || line.contains("($name") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_for_one_system(line: str) -> bool {
+    line.contains("std.os.target(") || line.contains("@target") || line.contains("extern ")
+}
+
+priv fn is_personal(line: str) -> bool {
+    // The slashes are added here, so that this file does not find itself.
+    for folder in ["Users", "home"] {
+        if line.contains("/$folder/") || line.contains("\\$folder\\") { return true }
+    }
+    for host in ["gmail", "icloud", "outlook", "hotmail", "proton"] {
+        if line.contains("@$host.") { return true }
+    }
+    false
+}
+
+priv fn names_private(line: str, private_words: Vec<str>) -> bool {
+    if private_words.is_empty() { return false }
+    let low = std.text.ascii_lower_str(line)
+    for word in private_words { if low.contains(word) { return true } }
+    false
+}
+
+priv fn leaks_secret(line: str) -> bool {
+    // Each is written in two halves, so that this file does not find itself.
+    for (start, rest) in [("gh", "p_"), ("github", "_pat_"), ("AK", "IA"), ("PRIVATE", " KEY--")] {
+        if line.contains("$start$rest") { return true }
+    }
+    // Spotify's keys are 32 hexadecimal digits, which alone could be any checksum.
+    let low = std.text.ascii_lower_str(line)
+    for word in ["secret", "key", "token", "client", "password"] {
+        if low.contains(word) && longest_hex(low) == 32 { return true }
+    }
+    false
+}
+
+priv fn longest_hex(line: str) -> u64 {
+    let longest: u64 = 0
+    let run: u64 = 0
+    for b in std.bytes.of_str(line) {
+        let is_hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        run = if is_hex { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    longest
+}

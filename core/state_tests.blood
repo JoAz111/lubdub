@@ -1,14 +1,21 @@
-namespace vein.app
+namespace core.state
 
-fn song(name: str) -> vein.music.Track { vein.music.Track { uri: name.clone(), title: name.clone(), duration_ms: 200_000 } }
+priv fn song(name: str) -> core.music.Track {
+    core.music.Track { uri: name.clone(), title: name.clone(), duration_ms: 200_000 }
+}
 
-fn playing() -> State {
+priv fn playing() -> State {
     let s = State { now_ms: 10_000 }
-    s.player = vein.player.Player { status: .Playing, track: .Some(song("a")), volume: 50, anchor: vein.player.Anchor { position_ms: 5_000, stamp_ms: 10_000, speed: 1.0 } }
+    s.player = core.player.Player {
+        status: .Playing,
+        track: .Some(song("a")),
+        volume: 50,
+        anchor: core.player.Anchor { position_ms: 5_000, stamp_ms: 10_000, speed: 1.0 },
+    }
     s
 }
 
-fn asks_state(s: State) -> bool { s.outbox.contains(Effect.Soloist(.GetState)) }
+priv fn asks_state(s: State) -> bool { s.outbox.contains(Effect.Soloist(.GetState)) }
 
 test "the position follows from the last anchor and stops at the end" {
     let s = playing()
@@ -77,9 +84,18 @@ test "dragging the seek bar sends one seek, when it is let go" {
     assert s.outbox == [Effect.Soloist(.Seek { ms: 60_000 })] && s.position() == 60_000
 }
 
+test "a song that changes under a held seek bar is not moved by letting go" {
+    let s = playing()
+    update(mut s, .Scrub { ms: 180_000 })
+    receive(mut s, .Soloist(.Track(.Some(core.music.Track { uri: "b", duration_ms: 60_000 }))))
+    update(mut s, .Drop)
+    assert s.scrub.is_none()
+    assert s.outbox.is_empty()
+}
+
 test "dragging the volume leaves only its last value to send" {
     let s = playing()
-    for percent in [51u64, 60, 70] { update(mut s, .Volume { percent }) }
+    for n in [51u64, 60, 70] { update(mut s, .Volume { percent: core.player.percent(n) }) }
     assert s.outbox == [Effect.Soloist(.Volume { percent: 70 })] && s.player.volume == 70
 }
 
@@ -102,9 +118,37 @@ test "nothing repeats while nothing plays" {
 
 test "each cover is asked for once" {
     let s = State {}
-    let list = vein.music.Collection { uri: "l", art: "c" }
+    let list = core.music.Collection { uri: "l", art: "c" }
     receive(mut s, .Library { items: [list.clone(), list] })
     let n: u64 = 0
     for e in s.outbox { if e is .LoadCover { .. } { n += 1 } }
     assert n == 1
+}
+
+/// Late answers too, but none for a page that was never opened.
+priv fn any_news(mut t: std.Tape, visit: u64) -> News {
+    let page = visit - t.pick(std.num.min(visit, 3) + 1)
+    match t.draw<News>() {
+        .Tracks { tracks, .. } => .Tracks { visit: page, tracks }
+        .LoadFailed { .. } => .LoadFailed { visit: page }
+        other => other
+    }
+}
+
+test "whatever arrives in whatever order, the state stays sound" {
+    verify.property(seed: 1, trials: 2_000) { mut t =>
+        let s = State.start(0)
+        let sound = true
+        for _ in 0..40u64 {
+            s.now_ms += t.pick(3_000)
+            if t.pick(2) == 0 {
+                update(mut s, t.draw<Msg>())
+            } else { receive(mut s, any_news(mut t, s.visit)) }
+            // What the window reads in every frame.
+            let _ = (s.position(), s.rest_ms())
+            if t.pick(4) == 0 { s.outbox = [] }
+            sound = sound && s.is_sound()
+        }
+        sound
+    }
 }

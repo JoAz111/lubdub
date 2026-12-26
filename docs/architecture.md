@@ -1,6 +1,6 @@
 # Architecture
 
-Draft 2, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.0.
+Draft 3, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.0.
 
 **Built so far:** the state and its logic, Soloist's message format, a pretend player and the
 first window.
@@ -8,18 +8,20 @@ first window.
 
 ## Goals
 
-- Replace the official Spotify app for everyday listening on one Apple Silicon Mac.
+- Replace the official Spotify app for everyday listening on Mac, Linux and Windows.
 - Look excellent and respond instantly.
 - Use almost no processor time when nothing is moving.
 - Find out how good Blood is for a real app.
 
-**Not in version one:** lyrics, podcasts, equaliser, Spotify's Home recommendations,
-Windows and Linux.
+**Not in version one:** lyrics, podcasts, equaliser and Spotify's Home recommendations.
+
+Only the Mac has been tried so far. Blood calls its Windows support experimental, and eight of our
+ten icons have no Linux or Windows version yet.
 
 ## Overview
 
 ```
-                    ┌──────────── Vein (one process) ────────────┐
+                    ┌─────────── Lubdub (one process) ───────────┐
                     │                                            │
   input ───────────▶│  UI thread:  update(state, msg) ─▶ draw    │
                     │       ▲                  │                 │
@@ -33,7 +35,7 @@ Windows and Linux.
                             ▼            ▼             ▼
                      Soloist process   Web API     Artwork CDN
                             ▼
-                       Mac audio
+                     System audio
 ```
 
 One rule holds it together: **only the UI thread changes state.** Everything else sends it
@@ -44,21 +46,24 @@ The demo and the real services answer the same ones, so the window can't tell th
 
 ## Modules
 
+Three packages. `core` decides and can't touch the computer, `app` holds the window and everything
+outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
+
 | Module | Does | Must not | Status |
 |---|---|---|---|
-| `music` | Tracks, collections, the clock format | Do any I/O | Built |
-| `player` | What plays, and working out the position | Ask for the time itself | Built |
-| `app` | State, messages, update logic | Touch the network, disk or window | Built |
-| `soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built, not connected |
-| `look` | Colours, sizes, type, picking a cover's colour | Know about Spotify | Built |
-| `view` | Draws the state | Change it | First version |
-| `demo` | Pretends to be everything outside | Use the network | Built |
-| `link` | Starts and watches Soloist, holds the WebSocket | Know about views | Next |
-| `mac` | Small native bridge: wake-up pipe, URLSession, media keys, Now Playing | Contain app logic | Next |
-| `spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing | Later |
-| `store` | Local cache of library data and artwork | Hold secrets | Later |
+| `core.music` | Tracks, collections, the clock format | Do any I/O | Built |
+| `core.player` | What plays, and working out the position | Ask for the time itself | Built |
+| `core.state` | State, messages, update logic | Touch the network, disk or window | Built |
+| `core.soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built, not connected |
+| `app.look` | Colours, sizes, type, picking a cover's colour | Know about Spotify | Built |
+| `app.view` | Draws the state | Change it | First version |
+| `app.demo` | Pretends to be everything outside | Use the network | Built |
+| `app.link` | Starts and watches Soloist, holds the WebSocket | Know about views | Next |
+| `app/platform/` | All code for one system: media keys, Now Playing, HTTPS, credentials | Contain app logic | Next |
+| `app.spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing | Later |
+| `app.store` | Local cache of library data and artwork | Hold secrets | Later |
 
-`app` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
+`core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
 ## Who owns the truth
 
@@ -66,7 +71,7 @@ The demo and the real services answer the same ones, so the window can't tell th
 |---|---|
 | Song, position, volume, shuffle, repeat, queue, quality | Soloist |
 | Playlists, Liked Songs, albums, search | Web API, shown from cache first |
-| Current page, selection, scroll position | `app` |
+| Current page, selection, scroll position | `core.state` |
 
 Clicks update the screen immediately, then Soloist's next event confirms or corrects it.
 Soloist's `command_result` usually means "sent", not "done", so it never counts as
@@ -107,21 +112,21 @@ unique device name in the account's device list. Send `activate` first.
 - Downloaded from Spotify by the user. Never commit or redistribute it.
 - Run as a child process with a private data folder and `--ws 127.0.0.1:0`. Read the chosen
   port from `ws.port`.
-- The user saves their key with `soloist setup-api-key`. Vein never sees it.
+- The user saves their key with `soloist setup-api-key`. Lubdub never sees it.
 - Restart after a crash with increasing delays. Exit code 10 means the build has expired,
   so show an update screen instead of restarting.
 - Builds last 90 days. Warn at 14 days left.
 
 **Known risk:** the WebSocket has no password and doesn't check where connections come from.
-Other programs on this Mac, and possibly web pages, could control playback if they find the
+Other programs on the computer, and possibly web pages, could control playback if they find the
 port. A random port reduces this but doesn't remove it.
 
 ## Sign-in and secrets
 
 - Authorization Code with PKCE, in the default browser, returning to a temporary listener on
   `127.0.0.1`. Check `state`, accept one request, then close it.
-- Refresh token in Keychain through `ui.desktop`'s `CredentialHost`. Access token in memory.
-- All HTTPS goes through macOS `URLSession`. Blood's TLS and cryptography are unaudited.
+- Refresh token in the system's credential store. On the Mac that is Keychain, through `ui.desktop`'s `CredentialHost`. Access token in memory.
+- All HTTPS goes through the system's own library, such as macOS `URLSession`. Blood's TLS and cryptography are unaudited.
 - Never log tokens, keys or full authorisation URLs.
 
 ## Cache
@@ -160,7 +165,9 @@ library and without Soloist. They are a starting point, not a result.
 
 Blood lets tests swap out services, which suits this app:
 
-- Replay recorded Soloist events through `app` and check the state.
+- Presses and answers drawn at random, 40 at a time, must always leave a sound state
+  (`State.is_sound`). This has found three bugs so far.
+- Replay recorded Soloist events through `core.state` and check the state.
 - A fake Web API covers paging, 401, 429 and out-of-order answers.
 - Views run without a window using `ui.Scene` and `ui.FakeShell`.
 - Recorded data must have account details removed before it is committed.
@@ -171,11 +178,12 @@ Blood lets tests swap out services, which suits this app:
 |---|---|---|
 | 1 | Soloist plays the audio | Agreed |
 | 2 | Pin Blood v0.0.23 | Done |
-| 3 | HTTPS through macOS, not Blood | Proposed |
+| 3 | HTTPS through each system's own library, not Blood's | Proposed |
 | 4 | Interface in Blood's `ui`, not Rune | Chosen, works in the demo |
 | 5 | `bsqlite` for the cache | Proposed |
-| 6 | Name. `vein` is taken by another Blood Spotify player | **Open** |
+| 6 | The name is Lubdub, the sound of a heartbeat | Agreed |
 | 7 | Our own app, not a fork | Chosen |
+| 8 | The outside becomes Blood services with `Demo` and `Live` layers | Proposed |
 
 ### Decision 4: Blood `ui`, not Rune
 
@@ -185,6 +193,13 @@ joined by hand-written C.
 
 What it costs: `ui` has no right-click menus, so song actions need a visible button. Media keys
 need our own native code.
+
+### Decision 8: the outside as services
+
+`work` in `app/main.blood` hands each `Effect` to the demo by name. Blood has a better fit: a
+`service` for Soloist and one for the library, each with a `Demo` and a `Live` layer. `main` picks
+the layers once, tests bring their own, and the compiler lists what every function can reach.
+`core` stays as it is, since it only describes effects.
 
 ### Decision 7: our own app, not a fork
 

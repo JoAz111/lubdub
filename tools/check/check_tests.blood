@@ -1,0 +1,126 @@
+namespace check
+
+/// The rules that `text` breaks as `path`, without repeats.
+priv fn broken(path: str, text: str) -> Vec<Rule> {
+    let rules: Vec<Rule> = []
+    for f in inspect(path, text, ["hush"]) { if !rules.contains(f.rule) { rules.push(f.rule) } }
+    rules
+}
+
+/// A tidy file with `body` in it.
+priv fn file(body: str) -> str { "/// About this file.\nnamespace app\n\n$body\n" }
+
+test "a tidy file breaks nothing" {
+    assert broken("app/tidy.blood", file("/// Counts.\npub fn count() -> u64 {\n    1\n}")) == []
+}
+
+test "a line is measured in characters, not bytes" {
+    assert broken("app/a.blood", file("// ${"é".repeat(97)}")) == []
+    assert broken("app/a.blood", file("// ${"é".repeat(98)}")) == [Rule.LongLine]
+}
+
+test "a function may have 70 lines and no more" {
+    let fits = "pub fn f() {\n${"    g()\n".repeat(68)}}"
+    let over = "pub fn f() {\n${"    g()\n".repeat(69)}}"
+    assert broken("app/a.blood", file(fits)) == []
+    assert broken("app/a.blood", file(over)) == [Rule.LongFunction]
+}
+
+test "a second statement on a line is found, but not in types, strings or comments" {
+    assert broken("app/a.blood", file("    a(); b()")) == [Rule.CrowdedLine]
+    assert broken("app/a.blood", file("priv const A: [str; 2] = [\"a; b\", \"c\"] // x; y")) == []
+}
+
+test "a loop has to say when it ends" {
+    assert broken("app/a.blood", file("    while busy() {}")) == [Rule.UnboundedLoop]
+    assert broken("app/a.blood", file("    loop {}")) == [Rule.UnboundedLoop]
+    assert broken("app/a.blood", file("    // Ends: when idle.\n    while busy() {}")) == []
+}
+
+test "a file introduces itself, unless it is a test" {
+    assert broken("app/a.blood", "namespace app\n") == [Rule.MissingIntro]
+    assert broken("app/a_tests.blood", "namespace app\n") == []
+}
+
+test "items say who may use them, in full words" {
+    assert broken("app/a.blood", file("fn f() {}")) == [Rule.UnmarkedItem]
+    assert broken("app/a.blood", file("@derive(Copy) struct P {}")) == [Rule.UnmarkedItem]
+    assert broken("app/a.blood", file("pub struct DrawOpts {}")) == [Rule.ShortName]
+    assert broken("app/a.blood", file("    if x is .Err {}")) == []
+}
+
+test "old spellings are answered with the new one" {
+    let found = inspect("app/a.blood", file("    let a = Option.Some { value: 1 }"), [])
+    assert found[0].rule.advice().contains(".Some(x)")
+    assert broken("app/a.blood", file("    let a = \"Option.Some {\"")) == []
+}
+
+test "the core cannot reach outside, and the app can" {
+    let clock = file("priv fn f() needs { std.sys.Clock } {}")
+    assert broken("core/a.blood", clock) == [Rule.OutsideInCore]
+    assert broken("app/a.blood", clock) == []
+}
+
+test "code for one system has one home" {
+    let code = file("    if std.os.target() is .Windows {}")
+    assert broken("app/view.blood", code) == [Rule.SystemCode]
+    assert broken("app/platform/open.blood", code) == []
+}
+
+test "tabs and spaces at the end are found" {
+    assert broken("app/a.blood", file("    a() ")) == [Rule.LooseWhitespace]
+    assert broken("app/a.blood", file("\ta()")) == [Rule.LooseWhitespace]
+}
+
+test "secrets, home folders and private words are found in any file" {
+    let digits = "0123456789abcdef".repeat(2)
+    assert broken("notes.md", "client_id = $digits") == [Rule.Secret]
+    assert broken("notes.md", "checksum $digits") == []
+    assert broken("notes.md", "token ${digits}00") == []
+    assert broken("notes.md", "${"gh"}p_abc") == [Rule.Secret]
+    assert broken("notes.md", "see /${"Users"}/ada/x") == [Rule.Personal]
+    assert broken("notes.md", "ada@${"gmail"}.com") == [Rule.Personal]
+    assert broken("notes.md", "part of Hush") == [Rule.PrivateWord]
+}
+
+test "large files, keys, Soloist and folders without a subject are refused" {
+    assert broken("big.txt", "a".repeat(MAX_FILE_BYTES + 1)) == [Rule.LargeFile]
+    for path in ["soloist/soloist", ".env", "me.pem"] {
+        assert inspect_path(path) == [Finding { rule: .ForbiddenFile, path: path.clone() }]
+    }
+    assert inspect_path("app/utils/a.blood")[0].rule == .JunkDrawer
+    assert inspect_path("core/soloist.blood") == []
+}
+
+test "the finding names the line" {
+    let found = inspect("app/a.blood", file("fn f() {}"), [])
+    assert found == [Finding { rule: .UnmarkedItem, path: "app/a.blood", line: 4 }]
+}
+
+test "an exception needs a reason, and has to excuse something" {
+    let found: Vec<Finding> = [Finding { rule: .LongLine, path: "a.blood", line: 9 }]
+    let bad = Finding { rule: .BadException, path: "e.txt", line: 1 }
+    assert excuse(found.clone(), "e.txt", "long_line a.blood copied from Spotify's page") == []
+    assert excuse(found.clone(), "e.txt", "long_line a.blood") == [found[0].clone(), bad.clone()]
+    assert excuse([], "e.txt", "long_line a.blood copied from Spotify's page") == [bad]
+}
+
+test "strings, characters and comments are blanked, and lines stay in place" {
+    assert mask("a \"b;\" c // d\ne") == "a      c     \ne"
+    assert mask("x == '\"' y") == "x ==     y"
+    assert mask("r#\"a\"b\"# c") == "         c"
+    assert mask("\"$${f(\"a\")} g\" h").trim() == "h"
+}
+
+test "every file is read, and an excused one is quiet" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("tools/check")?
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.Fs.write("app/a.blood", std.bytes.of_str("namespace app\n"))?
+        let paths: Vec<str> = ["app/a.blood", "app/deleted.blood", ""]
+        assert inspect_all(paths, [])? == [Finding { rule: .MissingIntro, path: "app/a.blood" }]
+        let excuse = "missing_intro app/a.blood only here for this test\n"
+        std.sys.Fs.write("tools/check/exceptions.txt", std.bytes.of_str(excuse))?
+        assert inspect_all(paths, [])? == []
+    }
+}

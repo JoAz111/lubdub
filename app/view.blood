@@ -1,0 +1,413 @@
+/// The window: the library on the left, the open collection beside it, and the player below both.
+namespace app.view
+
+/// White over a row that is chosen. Colors mix in linear light, where a little goes a long way.
+priv const LIT: f32 = 0.025
+priv const GLOW_H: f32 = 480.0
+priv const GLOW_STEPS: u64 = 12
+
+/// The color of the cover, fading into the ground. Never the cover itself, blurred: Spotify's
+/// rules forbid that.
+/// One slope would end in a visible edge, so it is made of several that flatten out.
+priv fn glow(tint: ui.Color, mut v: ui.View<core.state.Msg>) {
+    let ground = app.look.color(app.look.GROUND)
+    v.col("glow", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.decorative()
+        for i in 0..GLOW_STEPS {
+            let st = v.style(
+                ui.Style {
+                    gradient: .Some(
+                        ui.Gradient {
+                            from: ui.Color.mix_srgb(ground, tint, fade(i)),
+                            to: ui.Color.mix_srgb(ground, tint, fade(i + 1)),
+                            vertical: true,
+                        }
+                    )
+                }
+            )
+            v.row_ix(
+                i,
+                ui.Box { w: .Fill, h: .Fixed(GLOW_H / GLOW_STEPS.to_f32()), style: st },
+            ) { mut _v => }
+        }
+    }
+}
+
+/// How much of the glow is left after `i` steps.
+priv fn fade(i: u64) -> f32 {
+    let left = 1.0 - i.to_f32() / GLOW_STEPS.to_f32()
+    0.9 * left * left * (3.0 - 2.0 * left)
+}
+
+priv fn side_item(
+    s: core.state.State,
+    c: core.music.Collection,
+    i: u64,
+    mut v: ui.View<core.state.Msg>,
+) {
+    let on = c.uri == s.open
+    let paper = app.look.color(app.look.INK)
+    let lit = v.style(
+        ui.Style {
+            radius: 8.0,
+            bg: .Some(paper.with_alpha(if on { LIT } else { 0.0 })),
+            hover_bg: .Some(paper.with_alpha(if on { LIT * 1.4 } else { LIT * 0.5 })),
+            inherit_hover: true,
+        }
+    )
+    v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed(48.0) }) { mut v =>
+        v.on_click(.Open { uri: c.uri.clone() })
+        v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
+        v.row(
+            "row",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0, pad: ui.Insets.xy(8.0, 0.0) },
+        ) { mut v =>
+            cover(mut v, s, "art", c.art, 34.0, app.look.RADIUS_SMALL)
+            let playing = s.player.context == c.uri && s.player.is_playing()
+            line(
+                mut v,
+                "title",
+                c.title,
+                app.look.SIDEBAR_W - 87.0 - if playing { 27.0 } else { 0.0 },
+                font(13.0, if on { app.look.SEMIBOLD } else { app.look.TEXT }),
+                if on { app.look.INK } else { app.look.MUTED },
+            )
+            if playing {
+                v.system_symbol(
+                    "now",
+                    "speaker.wave.2.fill",
+                    16.0,
+                    10.0,
+                    2,
+                    .Color { color: app.look.color(app.look.MUTED) },
+                )
+            }
+        }
+    }
+}
+
+priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
+    v.col("side", ui.Box { w: .Fixed(app.look.SIDEBAR_W), h: .Fill, style: ground }) { mut v =>
+        v.spacer("lights", .Fill, .Fixed(app.look.HEAD_H))
+        v.row(
+            "head",
+            ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) },
+        ) { mut v =>
+            let st = ink(mut v, font(11.0, app.look.SEMIBOLD), app.look.FAINT)
+            v.text("t", "Your library", st)
+        }
+        v.scroll("lists", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+            for i in 0..s.library.len() { side_item(s, s.library[i], i, mut v) }
+        }
+    }
+}
+
+/// From the top of the page to its first song.
+priv const HERO_H: f32 = 188.0
+priv const HERO_GAP: f32 = 24.0
+pub const ROWS_TOP: f32 = app.look.HEAD_H + 12.0 + HERO_H + HERO_GAP
+/// The page is described again each time it has moved by this many songs.
+priv const STEP: u64 = 8
+/// So many songs more on each side, for a scroll that is faster than the next frame.
+priv const SPARE: u64 = 8
+
+/// Which songs to describe, `first..end`: those in sight and a few around them, however long the
+/// list is.
+pub fn in_sight(s: core.state.State) -> (u64, u64) {
+    let all = s.tracks.len()
+    let seen = (std.num.max(s.sight.h, 0.0) / app.look.ROW_H).to_u64() + 1
+    let row = (std.num.max(s.sight.y - ROWS_TOP, 0.0) / app.look.ROW_H).to_u64()
+    // A list that got shorter, or a taller window: the last screenful has to be there.
+    let top = std.num.min(row - row % STEP, all.saturating_sub(seen))
+    (top.saturating_sub(SPARE), std.num.min(top + STEP + seen + SPARE, all))
+}
+
+/// The list of songs that scrolls on the open page.
+pub fn rows_id(s: core.state.State) -> ui.Id {
+    ui.key("root").child("top").child("page").child("rows${s.visit}")
+}
+
+priv fn hero(
+    s: core.state.State,
+    c: core.music.Collection,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+) {
+    let side = HERO_H
+    let room = width - side - 24.0
+    v.row("hero", ui.Box { w: .Fixed(width), h: .Fixed(side), align: .End, gap: 24.0 }) { mut v =>
+        cover(mut v, s, "art", c.art, side, app.look.RADIUS)
+        v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
+            line(mut v, "title", c.title, room, font(40.0, app.look.BOLD), app.look.INK)
+            let about = if s.load is .Ready {
+                "${c.by} · ${s.tracks.len()} songs · ${s.length_ms / 60_000} min"
+            } else { c.by.clone() }
+            line(mut v, "about", about, room, font(13.0), 0xd4d0da)
+            v.spacer("gap", .Fill, .Fixed(8.0))
+            let here = s.player.context == s.open
+            let on = here && s.player.is_playing()
+            play_button(
+                mut v,
+                "play",
+                on,
+                if on { "Pause" } else { "Play ${c.title}" },
+                48.0,
+                app.look.INK,
+                app.look.GROUND,
+                if here { .Toggle } else { .PlayRow { at: 0 } },
+            )
+        }
+    }
+}
+
+priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+    let t = s.tracks[i]
+    let now = if s.player.track is .Some(p) { p.uri == t.uri } else { false }
+    let paper = app.look.color(app.look.INK)
+    let lit = v.style(
+        ui.Style {
+            radius: 8.0,
+            bg: .Some(paper.with_alpha(if now { LIT } else { 0.0 })),
+            hover_bg: .Some(paper.with_alpha(LIT * 1.4)),
+            inherit_hover: true,
+        }
+    )
+    let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    // The album goes first when there is little room.
+    let album_w: f32 = if width > 620.0 { width * 0.3 } else { 0.0 }
+    // Less the padding, the cover, the button, the time and the four gaps.
+    let title_w = width - 24.0 - 40.0 - 32.0 - 48.0 - 4.0 * 14.0 - album_w
+    v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(app.look.ROW_H) }) { mut v =>
+        v.on_click(.PlayRow { at: i })
+        v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: lit })
+        v.row(
+            "row",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0) },
+        ) { mut v =>
+            cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+            v.col("names", ui.Box { w: .Fixed(title_w), gap: 2.0 }) { mut v =>
+                line(
+                    mut v,
+                    "title",
+                    t.title,
+                    title_w,
+                    font(14.0, if now { app.look.SEMIBOLD } else { app.look.MEDIUM }),
+                    app.look.INK,
+                )
+                line(mut v, "by", t.artist, title_w, font(12.0), app.look.MUTED)
+            }
+            if album_w > 0.0 {
+                v.row("album", ui.Box { w: .Fixed(album_w) }) { mut v =>
+                    line(mut v, "t", t.album, album_w, font(13.0), app.look.MUTED)
+                }
+            }
+            v.stack("shy", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: shy }) { mut v =>
+                symbol(
+                    mut v,
+                    "add",
+                    "text.badge.plus",
+                    "Add ${t.title} to the queue",
+                    32.0,
+                    13.0,
+                    app.look.INK,
+                    .Enqueue { at: i },
+                )
+            }
+            let time = v.style(
+                ui.Style {
+                    font: ui.Font.aligned(12.0, app.look.TEXT, .Right),
+                    color: .Some(app.look.color(app.look.MUTED)),
+                }
+            )
+            v.text_box("time", core.music.clock(t.duration_ms), .Fixed(48.0), .Hug, time)
+        }
+    }
+}
+
+priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let width = v.width() - app.look.SIDEBAR_W
+    let inner = width - app.look.GAP * 2.0
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let .Some(c) = s.collection() else { return }
+        let tint = app.look.color(s.cover(c.art).tint)
+        glow(tint, mut v)
+        v.scroll(
+            "rows${s.visit}",
+            ui.Box {
+                w: .Fill,
+                h: .Fill,
+                pad: ui.Insets {
+                    left: app.look.GAP,
+                    top: app.look.HEAD_H + 12.0,
+                    right: app.look.GAP,
+                    bottom: app.look.GAP,
+                },
+            },
+        ) { mut v =>
+            hero(s, c, inner, mut v)
+            v.spacer("gap", .Fill, .Fixed(HERO_GAP))
+            let (first, end) = in_sight(s)
+            if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * app.look.ROW_H)) }
+            for i in first..end { track_row(s, i, inner, mut v) }
+            if end < s.tracks.len() {
+                v.spacer("below", .Fill, .Fixed((s.tracks.len() - end).to_f32() * app.look.ROW_H))
+            }
+            let quiet = ink(mut v, font(13.0), app.look.MUTED)
+            match s.load {
+                .Waiting => v.text("wait", "Loading…", quiet)
+                .Failed => v.text("failed", "This list did not load.", quiet)
+                .Ready => if s.tracks.is_empty() { v.text("empty", "No songs here yet.", quiet) }
+            }
+        }
+    }
+}
+
+priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
+    let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
+    let p = s.player
+    let wing: f32 = 260.0
+    let middle = v.width() - wing * 2.0 - 40.0
+    v.stack("bar", ui.Box { w: .Fill, h: .Fixed(app.look.BAR_H), style: ground }) { mut v =>
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
+        v.row(
+            "in",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(20.0, 0.0) },
+        ) { mut v =>
+            v.row("song", ui.Box { w: .Fixed(wing), align: .Center, gap: 12.0 }) { mut v =>
+                let .Some(t) = p.track else { return }
+                cover(mut v, s, "art", t.art, 54.0, app.look.RADIUS_SMALL)
+                v.col("names", ui.Box { w: .Fixed(wing - 66.0), gap: 3.0 }) { mut v =>
+                    line(
+                        mut v,
+                        "title",
+                        t.title,
+                        wing - 66.0,
+                        font(13.0, app.look.SEMIBOLD),
+                        app.look.INK,
+                    )
+                    line(mut v, "by", t.artist, wing - 66.0, font(12.0), app.look.MUTED)
+                }
+            }
+            v.col("middle", ui.Box { w: .Fixed(middle), align: .Center, gap: 4.0 }) { mut v =>
+                controls(s, mut v)
+                seek(s, std.num.min(middle, 620.0), mut v)
+            }
+            v.row(
+                "sound",
+                ui.Box { w: .Fixed(wing), align: .Center, justify: .End, gap: 8.0 },
+            ) { mut v =>
+                v.system_symbol(
+                    "icon",
+                    if p.volume == 0 { "speaker.slash.fill" } else { "speaker.wave.2.fill" },
+                    22.0,
+                    12.0,
+                    0,
+                    .Color { color: app.look.color(app.look.MUTED) },
+                )
+                slider(
+                    mut v,
+                    "volume",
+                    "Volume",
+                    "${p.volume}%",
+                    p.volume.to_f32() / 100.0,
+                    110.0,
+                    .Volume { percent: core.player.percent(p.volume.saturating_sub(5)) },
+                    .Volume { percent: core.player.percent(p.volume + 5) },
+                    { r => .Volume { percent: core.player.percent((r * 100.0 + 0.5).to_u64()) } },
+                    .None,
+                    .None,
+                )
+            }
+        }
+    }
+}
+
+priv fn controls(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let p = s.player
+    let on = p.is_playing()
+    v.row("keys", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        symbol(
+            mut v,
+            "shuffle",
+            "shuffle",
+            if p.shuffle { "Turn shuffle off" } else { "Turn shuffle on" },
+            32.0,
+            13.0,
+            if p.shuffle { app.look.INK } else { app.look.FAINT },
+            .Shuffle,
+        )
+        symbol(mut v, "prev", "backward.fill", "Previous song", 34.0, 15.0, app.look.INK, .Previous)
+        play_button(
+            mut v,
+            "play",
+            on,
+            if on { "Pause" } else { "Play" },
+            36.0,
+            app.look.INK,
+            app.look.GROUND,
+            .Toggle,
+        )
+        symbol(mut v, "next", "forward.fill", "Next song", 34.0, 15.0, app.look.INK, .Next)
+        let (icon, label) = match p.repeat {
+            .Off => ("repeat", "Repeat all"),
+            .All => ("repeat", "Repeat this song"),
+            .One => ("repeat.1", "Turn repeat off"),
+        }
+        symbol(
+            mut v,
+            "repeat",
+            icon,
+            label,
+            32.0,
+            13.0,
+            if p.repeat is .Off { app.look.FAINT } else { app.look.INK },
+            .Repeat,
+        )
+    }
+}
+
+priv fn seek(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let (at, length) = (s.position(), s.player.length_ms())
+    let quiet = app.look.color(app.look.MUTED)
+    let before = v.style(
+        ui.Style { font: ui.Font.aligned(11.0, app.look.TEXT, .Right), color: .Some(quiet) }
+    )
+    let after = v.style(ui.Style { font: ui.Font.sized(11.0, app.look.TEXT), color: .Some(quiet) })
+    v.row("seek", ui.Box { w: .Fixed(width), align: .Center, gap: 10.0 }) { mut v =>
+        v.text_box("at", core.music.clock(at), .Fixed(44.0), .Hug, before)
+        slider(
+            mut v,
+            "bar",
+            "Position",
+            core.music.clock(at),
+            if length == 0 { 0.0 } else { at.to_f32() / length.to_f32() },
+            width - 108.0,
+            .Scrub { ms: at.saturating_sub(5_000) },
+            .Scrub { ms: at.saturating_add(5_000) },
+            { r => .Scrub { ms: (r * length.to_f32()).to_u64() } },
+            .Some(.Drop),
+            .Some(.CancelScrub),
+        )
+        v.text_box("end", core.music.clock(length), .Fixed(44.0), .Hug, after)
+    }
+}
+
+pub fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.GROUND)) })
+    v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
+        let cmd = ui.Mods { cmd: true }
+        v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle)
+        v.key(.Right, cmd, .Next)
+        v.key(.Left, cmd, .Previous)
+        let volume = s.player.volume
+        v.key(.Up, cmd, .Volume { percent: core.player.percent(volume + 5) })
+        v.key(.Down, cmd, .Volume { percent: core.player.percent(volume.saturating_sub(5)) })
+        v.row("top", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            sidebar(s, mut v)
+            page(s, mut v)
+        }
+        bar(s, mut v)
+    }
+}

@@ -1,12 +1,17 @@
 /// Everything the window knows and how it changes. No I/O: what should happen outside goes into
 /// `outbox` as an [[Effect]], and the answer comes back as [[News]].
-namespace vein.app
+namespace core.state
 
 /// How long Soloist has to confirm a press before we ask it what is true.
 pub const CONFIRM_MS: u64 = 1_500
+/// The most that may wait to be carried out. The window empties the outbox many times a second, so
+/// more than this is a mistake in our code.
+pub const OUTBOX_MAX: u64 = 4_096
+/// Covers stop here, so that a press always finds room.
+priv const OUTBOX_COVERS_MAX: u64 = OUTBOX_MAX / 2
 
 /// What the listener did.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Draw)
 pub enum Msg {
     /// Time passed, and nothing else.
     Tick
@@ -21,7 +26,7 @@ pub enum Msg {
     /// The seek bar was let go.
     Drop
     CancelScrub
-    Volume { percent: u64 }
+    Volume { percent: core.player.Percent }
     Shuffle
     Repeat
 }
@@ -29,7 +34,7 @@ pub enum Msg {
 /// What the outside is asked to do.
 @derive(Eq, Show)
 pub enum Effect {
-    Soloist(vein.soloist.Command)
+    Soloist(core.soloist.Command)
     /// One song inside a playlist or album. Soloist cannot start there, so the Web API does it.
     PlayIn { context: str, track: str }
     LoadLibrary
@@ -38,11 +43,11 @@ pub enum Effect {
 }
 
 /// What the outside answers.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Draw)
 pub enum News {
-    Soloist(vein.soloist.Event)
-    Library { items: Vec<vein.music.Collection> }
-    Tracks { visit: u64, tracks: Vec<vein.music.Track> }
+    Soloist(core.soloist.Event)
+    Library { items: Vec<core.music.Collection> }
+    Tracks { visit: u64, tracks: Vec<core.music.Track> }
     LoadFailed { visit: u64 }
 }
 
@@ -50,19 +55,26 @@ pub enum News {
 @derive(Copy, Eq, Show)
 pub struct Cover { pub image: u32 = 0, pub tint: u32 = 0x3a3640 }
 
+/// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
+@derive(Copy, Eq, Show) pub struct Sight { pub y: f32 = 0.0, pub h: f32 = 0.0 }
+
 @derive(Copy, Eq, Show) pub enum Load { Waiting, Ready, Failed }
 
 pub struct State {
     pub now_ms: u64 = 0
-    pub player: vein.player.Player = vein.player.Player {}
-    pub upcoming: Vec<vein.music.Track> = []
-    pub library: Vec<vein.music.Collection> = []
+    pub player: core.player.Player = core.player.Player {}
+    pub upcoming: Vec<core.music.Track> = []
+    pub library: Vec<core.music.Collection> = []
     /// Address of the open collection.
     pub open: str = ""
     /// Counts the pages opened, so that a late answer for an earlier one is recognized.
     pub visit: u64 = 0
-    pub tracks: Vec<vein.music.Track> = []
+    pub tracks: Vec<core.music.Track> = []
+    /// How long all of [[tracks]] take. Kept, since a long list is too long to add up in every
+    /// frame.
+    pub length_ms: u64 = 0
     pub load: Load = .Waiting
+    pub sight: Sight = Sight {}
     pub covers: Map<str, Cover> = Map.new()
     /// Where the seek bar is held.
     pub scrub: Option<u64> = .None
@@ -79,7 +91,7 @@ pub fn State.start(now_ms: u64) -> State {
     s
 }
 
-pub fn State.collection(s: State) -> Option<vein.music.Collection> {
+pub fn State.collection(s: State) -> Option<core.music.Collection> {
     for c in s.library { if c.uri == s.open { return .Some(c.clone()) } }
     .None
 }
@@ -89,25 +101,47 @@ pub fn State.position(s: State) -> u64 { s.scrub ?? s.player.position(s.now_ms) 
 
 pub fn State.cover(s: State, url: str) -> Cover { s.covers.lookup(url) ?? Cover {} }
 
-/// How long nothing needs drawing or checking. `.None` lets the window sleep until something happens.
+/// How long nothing needs drawing or checking. `.None` lets the window sleep until something
+/// happens.
 pub fn State.rest_ms(s: State) -> Option<u64> {
     let rest: Option<u64> = .None
     // Up to the next full second of the song, when the clock changes.
-    if s.player.is_playing() && s.scrub.is_none() { rest = .Some(1000 - s.player.position(s.now_ms) % 1000) }
-    if s.confirm_by_ms is .Some(by) { rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms))) }
+    if s.player.is_playing() && s.scrub.is_none() {
+        rest = .Some(1000 - s.player.position(s.now_ms) % 1000)
+    }
+    if s.confirm_by_ms is .Some(by) {
+        rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
+    }
     if rest is .Some(ms) { .Some(std.num.max(ms, 20)) } else { .None }
 }
 
+/// Everything that is always true, whatever arrives in whatever order.
+pub fn State.is_sound(s: State) -> bool {
+    let scrub_fits = match s.scrub {
+        .Some(ms) => s.player.track.is_some() && ms <= s.player.length_ms()
+        .None => true
+    }
+    let songs_fit = s.load is .Ready || s.tracks.is_empty()
+    scrub_fits && songs_fit && s.outbox.len() <= OUTBOX_MAX
+}
+
+/// The only way into the outbox.
+priv fn send(mut s: State, move effect: Effect) {
+    assert s.outbox.len() < OUTBOX_MAX
+    s.outbox.push(effect)
+}
+
 /// Sends a press to Soloist and expects to hear of it.
-priv fn press(mut s: State, move c: vein.soloist.Command) {
+priv fn press(mut s: State, move c: core.soloist.Command) {
     s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
-    s.outbox.push(.Soloist(c))
+    send(mut s, .Soloist(c))
 }
 
 priv fn want_cover(mut s: State, url: str) {
     if url.is_empty() || s.covers.contains(url) { return }
+    if s.outbox.len() >= OUTBOX_COVERS_MAX { return }
     s.covers.insert(url.clone(), Cover {})
-    s.outbox.push(.LoadCover { url: url.clone() })
+    send(mut s, .LoadCover { url: url.clone() })
 }
 
 pub fn State.hang(mut s: State, url: str, move cover: Cover) { s.covers.insert(url.clone(), cover) }
@@ -117,8 +151,10 @@ priv fn open(mut s: State, uri: str) {
     s.open = uri.clone()
     s.visit += 1
     s.tracks = []
+    s.length_ms = 0
+    s.sight.y = 0.0
     s.load = .Waiting
-    s.outbox.push(.LoadTracks { visit: s.visit, uri: uri.clone() })
+    send(mut s, .LoadTracks { visit: s.visit, uri: uri.clone() })
 }
 
 priv fn toggle(mut s: State) {
@@ -138,42 +174,59 @@ pub fn update(mut s: State, move msg: Msg) {
     match move msg {
         .Tick => if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
             s.confirm_by_ms = .None
-            s.outbox.push(.Soloist(.GetState))
+            send(mut s, .Soloist(.GetState))
         }
         .Open { uri } => open(mut s, uri)
         .PlayRow { at } => {
             let .Some(t) = s.tracks.get_cloned(at) else { return }
-            s.outbox.push(.PlayIn { context: s.open.clone(), track: t.uri.clone() })
-            s.player.anchor = vein.player.Anchor { stamp_ms: s.now_ms }
+            send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() })
+            s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
             s.player.status = .Buffering
             s.player.track = .Some(t)
+            s.scrub = .None
             s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
         }
-        .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) { press(mut s, .Enqueue { uri: t.uri }) }
+        .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
+            press(mut s, .Enqueue { uri: t.uri })
+        }
         .Toggle => toggle(mut s)
         .Next => press(mut s, .Next)
         .Previous => press(mut s, .Previous)
-        .Scrub { ms } => if s.player.track.is_some() { s.scrub = .Some(std.num.min(ms, s.player.length_ms())) }
+        .Scrub { ms } => if s.player.track.is_some() {
+            s.scrub = .Some(std.num.min(ms, s.player.length_ms()))
+        }
         .Drop => if s.scrub is .Some(ms) {
             s.scrub = .None
-            s.player.anchor = vein.player.Anchor { position_ms: ms, stamp_ms: s.now_ms, speed: if s.player.status is .Playing { 1.0 } else { 0.0 } }
+            s.player.anchor = core.player.Anchor {
+                position_ms: ms,
+                stamp_ms: s.now_ms,
+                speed: if s.player.status is .Playing { 1.0 } else { 0.0 },
+            }
             press(mut s, .Seek { ms })
         }
         .CancelScrub => s.scrub = .None
         .Volume { percent } => {
-            let to = std.num.min(percent, 100)
-            if to == s.player.volume { return }
-            s.player.volume = to
+            if percent == s.player.volume { return }
+            s.player.volume = percent
             // A drag sends many. Only the last one that has not left yet counts.
             s.outbox.retain { e => !(e is .Soloist(.Volume { .. })) }
-            press(mut s, .Volume { percent: to })
+            press(mut s, .Volume { percent })
         }
-        .Shuffle => { s.player.shuffle = !s.player.shuffle; press(mut s, .Shuffle { on: s.player.shuffle }) }
-        .Repeat => { s.player.repeat = s.player.repeat.next(); press(mut s, .Repeat { mode: s.player.repeat }) }
+        .Shuffle => {
+            s.player.shuffle = !s.player.shuffle
+            press(mut s, .Shuffle { on: s.player.shuffle })
+        }
+        .Repeat => {
+            s.player.repeat = s.player.repeat.next()
+            press(mut s, .Repeat { mode: s.player.repeat })
+        }
     }
 }
 
-priv fn hear(mut s: State, move event: vein.soloist.Event) {
+priv fn song_uri(s: State) -> str { if s.player.track is .Some(t) { t.uri.clone() } else { "" } }
+
+priv fn hear(mut s: State, move event: core.soloist.Event) {
+    let before = song_uri(s)
     let waiting = s.confirm_by_ms.is_some()
     // "Sent" is no confirmation, and neither is what we cannot read.
     if !(event is .Sent { .. } | .Unknown { .. } | .Queue { .. }) { s.confirm_by_ms = .None }
@@ -187,13 +240,22 @@ priv fn hear(mut s: State, move event: vein.soloist.Event) {
         }
         .Position(a) => s.player.anchor = a
         .Volume { percent } => s.player.volume = percent
-        .Options { shuffle, repeat } => { s.player.shuffle = shuffle; s.player.repeat = repeat }
+        .Options { shuffle, repeat } => {
+            s.player.shuffle = shuffle
+            s.player.repeat = repeat
+        }
         .Context { uri } => s.player.context = uri
         .Device { active } => s.player.active = active
         .Queue { upcoming } => s.upcoming = upcoming
-        // What was shown early may be wrong. Only after a press: signed out, asking fails too, and would go on forever.
-        .Failed { .. } => if waiting { s.outbox.push(.Soloist(.GetState)) }
+        // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
+        // would go on forever.
+        .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
         .Sent { .. } | .Unknown { .. } => {}
+    }
+    // A held seek bar belongs to the song it was taken from.
+    if s.scrub is .Some(ms) {
+        let same = s.player.track.is_some() && song_uri(s) == before
+        s.scrub = if same { .Some(std.num.min(ms, s.player.length_ms())) } else { .None }
     }
     let art = if s.player.track is .Some(t) { t.art.clone() } else { "" }
     want_cover(mut s, art)
@@ -206,9 +268,18 @@ pub fn receive(mut s: State, move news: News) {
             s.library = items
             let urls = s.library.map({ c => c.art.clone() })
             for url in urls { want_cover(mut s, url) }
-            if s.open.is_empty() && s.library.len() > 0 { let first = s.library[0].uri.clone(); open(mut s, first) }
+            if s.open.is_empty() && s.library.len() > 0 {
+                let first = s.library[0].uri.clone()
+                open(mut s, first)
+            }
         }
-        .Tracks { visit, tracks } => if visit == s.visit { s.tracks = tracks; s.load = .Ready }
-        .LoadFailed { visit } => if visit == s.visit { s.load = .Failed }
+        .Tracks { visit, tracks } => if visit == s.visit {
+            s.length_ms = 0
+            for t in tracks { s.length_ms = s.length_ms.saturating_add(t.duration_ms) }
+            s.tracks = tracks
+            s.load = .Ready
+        }
+        // Songs that are already here stay.
+        .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
     }
 }

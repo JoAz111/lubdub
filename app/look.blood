@@ -1,5 +1,5 @@
 /// Colors, sizes and type. Every screen takes them from here.
-namespace vein.look
+namespace app.look
 
 pub const GROUND: u32 = 0x0f0e11
 pub const SIDEBAR: u32 = 0x151418
@@ -33,32 +33,38 @@ priv fn channel(rgb: u32, shift: u32) -> u64 { (rgb >> shift & 255).to_u64() }
 /// until white text can be read on it.
 pub fn tint(pixels: [u8]) -> u32 {
     let (red, green, blue, weight): (u64, u64, u64, u64) = (0, 0, 0, 0)
-    let at: u64 = 0
     // Every seventh pixel is plenty.
-    while at + 3 < pixels.len {
+    for i in 0..pixels.len / 28 {
+        let at = i * 28
         let (r, g, b) = (pixels[at].to_u64(), pixels[at + 1].to_u64(), pixels[at + 2].to_u64())
         let vivid = std.num.max(std.num.max(r, g), b) - std.num.min(std.num.min(r, g), b) + 1
         red += r * vivid
         green += g * vivid
         blue += b * vivid
         weight += vivid
-        at += 28
     }
     if weight == 0 { return 0x3a3640 }
     let top = std.num.max(std.num.max(std.num.max(red, green), blue) / weight, 1)
-    let level: u64 = 168
-    loop {
-        let rgb = channel_at(red / weight, top, level) << 16 | channel_at(green / weight, top, level) << 8 | channel_at(blue / weight, top, level)
-        if level <= 40 || contrast(0xffffff, rgb) >= READABLE { return rgb }
-        level -= 8
+    // Darker each time, from 168 down to 40.
+    let rgb: u32 = 0
+    for step in 0..17u64 {
+        let level = 168 - step * 8
+        let r = channel_at(red / weight, top, level)
+        let g = channel_at(green / weight, top, level)
+        let b = channel_at(blue / weight, top, level)
+        rgb = r << 16 | g << 8 | b
+        if contrast(0xffffff, rgb) >= READABLE { break }
     }
+    rgb
 }
 
 /// Enough contrast for body text.
 pub const READABLE: f64 = 4.5
 
 /// One channel, where the strongest one becomes `level`.
-priv fn channel_at(part: u64, top: u64, level: u64) -> u32 { std.num.min(part * level / top, 255).to_u32() }
+priv fn channel_at(part: u64, top: u64, level: u64) -> u32 {
+    std.num.min(part * level / top, 255).to_u32()
+}
 
 /// How well text of one color can be read on another: 1 is not at all, 4.5 is enough for body text.
 pub fn contrast(a: u32, b: u32) -> f64 {
@@ -66,7 +72,10 @@ pub fn contrast(a: u32, b: u32) -> f64 {
     (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
 }
 
-priv fn luminance(rgb: u32) -> f64 { 0.2126 * linear(channel(rgb, 16)) + 0.7152 * linear(channel(rgb, 8)) + 0.0722 * linear(channel(rgb, 0)) }
+priv fn luminance(rgb: u32) -> f64 {
+    let (r, g, b) = (linear(channel(rgb, 16)), linear(channel(rgb, 8)), linear(channel(rgb, 0)))
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
 
 priv fn linear(c: u64) -> f64 {
     let x = c.to_f64() / 255.0

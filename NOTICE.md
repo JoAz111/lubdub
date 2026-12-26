@@ -3,7 +3,7 @@
 ## Systol
 
 https://github.com/AzaWoodyy/systol, commit `2ac29ad`. `fit`, `symbol` and `slider` in
-`src/parts.blood`, `clock` in `src/music.blood` and the window loop in `src/main.blood` are
+`app/parts.blood`, `clock` in `core/music.blood` and the window loop in `app/main.blood` are
 adapted from it.
 
 ```

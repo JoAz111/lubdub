@@ -1,0 +1,96 @@
+namespace app.view
+
+priv fn on(
+    mut s: core.state.State,
+    move msg: core.state.Msg,
+    move cmds: ui.Cmds<core.state.Msg>,
+) -> ui.Cmds<core.state.Msg> {
+    core.state.update(mut s, msg)
+    cmds
+}
+
+/// The app with the demo behind it, once everything has been answered.
+priv fn house() -> (core.state.State, app.demo.Stage) {
+    let s = core.state.State.start(1_000)
+    let stage = app.demo.Stage.new(1_000)
+    settle(mut s, mut stage)
+    (s, stage)
+}
+
+priv fn settle(mut s: core.state.State, mut stage: app.demo.Stage) {
+    for _ in 0..8 {
+        for effect in std.mem.take(mut s.outbox) {
+            for news in stage.answer(effect, s.now_ms) { core.state.receive(mut s, news.clone()) }
+        }
+    }
+    assert s.outbox.is_empty()
+}
+
+priv fn press(mut w: ui.Scene<core.state.Msg>, mut s: core.state.State, id: ui.Id, across: f32) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    let (x, y) = (r.x + r.w * across, r.y + r.h / 2.0)
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+}
+
+priv fn bar_part(a: str, b: str) -> ui.Id {
+    ui.key("root").child("bar").child("in").child("middle").child(a).child(b).child("hit")
+}
+
+test "the buttons, the seek bar and a song answer a press" {
+    let (s, stage) = house()
+    s.sight.h = 760.0
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, bar_part("keys", "play"), 0.5)
+    settle(mut s, mut stage)
+    assert !s.player.is_playing()
+    press(mut w, mut s, bar_part("seek", "bar"), 0.5)
+    settle(mut s, mut stage)
+    let half = s.player.length_ms() / 2
+    assert s.position() > half - 2_000 && s.position() < half + 2_000
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, ui.key("root").child("top").child("page").child("rows1").index(2), 0.4)
+    settle(mut s, mut stage)
+    let playing = if s.player.track is .Some(t) { t.uri.clone() } else { "" }
+    assert playing == s.tracks[2].uri
+    assert s.player.is_playing()
+}
+
+test "white text can be read on the color of every cover" {
+    for i in 0..9u64 {
+        let tint = app.look.tint(app.demo.paint("demo:$i"))
+        assert app.look.contrast(0xffffff, tint) >= app.look.READABLE
+    }
+    let white: Vec<u8> = Vec.filled(4_000, 255)
+    assert app.look.contrast(0xffffff, app.look.tint(white)) >= app.look.READABLE
+}
+
+test "a list of ten thousand songs describes only what is in sight, from top to end" {
+    let s = core.state.State { visit: 1, load: .Ready, sight: core.state.Sight { h: 760.0 } }
+    s.library = [core.music.Collection { uri: "l", title: "Long" }]
+    s.open = "l"
+    for i in 0..10_000u64 { s.tracks.push(core.music.Track { uri: "$i", title: "$i" }) }
+    let bottom = ROWS_TOP + 10_000.0 * app.look.ROW_H
+    for y in [0.0f32, 3_000.0, 250_000.0, bottom - 600.0] {
+        s.sight.y = y
+        let (first, end) = in_sight(s)
+        assert end - first <= 40
+        // Every row that touches the window is there.
+        assert ROWS_TOP + first.to_f32() * app.look.ROW_H <= std.num.max(y, ROWS_TOP)
+        assert end == 10_000 || ROWS_TOP + end.to_f32() * app.look.ROW_H >= y + 760.0
+        let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.rect_of(rows_id(s).index(first)).is_some()
+        assert w.rect_of(rows_id(s).index(end - 1)).is_some()
+        // The gaps stand in for the rest, so the scroll bar and every row keep their place.
+        let top = w.rect_of(rows_id(s).index(first)) ?? ui.Rect.zero()
+        assert std.f32.abs(top.y - ROWS_TOP - first.to_f32() * app.look.ROW_H) < 1.0
+    }
+    // A shorter list than the scroll remembers.
+    s.tracks.truncate(3)
+    assert in_sight(s) == (0, 3)
+}

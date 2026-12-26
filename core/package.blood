@@ -1,0 +1,7 @@
+/// What the player knows and decides. It uses nothing of the computer. `caps` does not stop a
+/// `needs { std.sys.Clock }`, so `check` looks for that.
+Package {
+    name: "core"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

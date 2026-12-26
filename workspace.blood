@@ -1,0 +1,5 @@
+/// The player's logic, its window, and the tool that holds both to our rules.
+Workspace {
+    members: ["app", "core", "tools/check"]
+    toolchain: "0.0.23"
+}

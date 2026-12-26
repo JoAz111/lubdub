@@ -1,0 +1,133 @@
+namespace core.soloist
+
+/// From Spotify's documentation, with an album, two artists and two covers.
+priv const SONG: str = r#"{
+    "uri": "spotify:track:a",
+    "entity_type": "track",
+    "decorations": {
+        "identity": {"name": "My \"Song\""},
+        "visual_identity": {"cover": [
+            {"url": "https://i/s", "size": "small"},
+            {"url": "https://i/l", "size": "large"}
+        ]},
+        "parent": {"entity": {
+            "uri": "spotify:album:b",
+            "decorations": {"identity": {"name": "Album"}}
+        }},
+        "creators": [
+            {"entity": {"decorations": {"identity": {"name": "Ada"}}}},
+            {"entity": {"decorations": {"identity": {"name": "Bo"}}}}
+        ],
+        "playback": {"duration_ms": 210000, "content_ratings": []}
+    }
+}"#
+
+priv const SNAPSHOT: str = r#"{
+    "type": "playback_state",
+    "status": "playing",
+    "audio_quality": {"tier": "lossless", "source_bit_depth": 24},
+    "item": SONG,
+    "context": {"uri": "spotify:playlist:p"},
+    "position": {"position_ms": 45000, "timestamp_ms": 1747654321000, "speed": 1.0},
+    "volume": 65,
+    "is_active": true,
+    "options": {"shuffle": true, "repeat": "context", "playback_speed": 1.0, "modes": {}},
+    "available_actions": {"seek_forward": {"step_ms": 15000}}
+}"#
+
+priv const IDLE: str = r#"{
+    "type": "playback_state",
+    "status": "idle",
+    "audio_quality": {"tier": "high", "source_bit_depth": null},
+    "item": {"uri": "", "entity_type": ""}
+}"#
+
+priv const QUEUE: str = r#"{
+    "type": "queue_changed",
+    "previous": [],
+    "upcoming": [
+        {"uid": "1", "source": "queue", "item": SONG},
+        {"uid": "2", "source": "context", "item": {"uri": "spotify:track:z"}}
+    ]
+}"#
+
+/// The message for `command`, with `more` fields behind it.
+priv fn sent(command: str, more: str = "") -> str {
+    "{\"type\":\"command\",\"command\":\"$command\"$more}"
+}
+
+test "a snapshot is read in full" {
+    let song = core.music.Track {
+        uri: "spotify:track:a",
+        title: "My \"Song\"",
+        artist: "Ada, Bo",
+        album: "Album",
+        art: "https://i/l",
+        duration_ms: 210_000,
+    }
+    let player = core.player.Player {
+        status: .Playing,
+        track: .Some(song),
+        context: "spotify:playlist:p",
+        anchor: core.player.Anchor {
+            position_ms: 45_000,
+            stamp_ms: 1_747_654_321_000,
+            speed: 1.0,
+        },
+        volume: 65,
+        shuffle: true,
+        repeat: .All,
+        active: true,
+    }
+    assert player.position(1_747_654_322_000) == 46_000
+    assert read(SNAPSHOT.replace("SONG", SONG))? == Event.State(player)
+}
+
+test "nothing loaded and a null bit depth are fine" {
+    assert read(IDLE)? == Event.State(core.player.Player {})
+}
+
+test "missing fields are fine" {
+    let song = core.music.Track { uri: "spotify:track:x" }
+    let json = r#"{"type": "track_changed", "item": {"uri": "spotify:track:x"}}"#
+    assert read(json)? == Event.Track(.Some(song))
+}
+
+test "an event from a newer Soloist is ignored, and broken text is an error" {
+    let newer = r#"{"type": "hologram_changed", "volume": 3}"#
+    assert read(newer)? == Event.Unknown { kind: "hologram_changed" }
+    assert (try read("{\"type\":")).is_err()
+}
+
+test "the queue keeps its order" {
+    let event = read(QUEUE.replace("SONG", SONG))?
+    let uris: Vec<str> = []
+    if event is .Queue { upcoming } { for t in upcoming { uris.push(t.uri.clone()) } }
+    assert uris == ["spotify:track:a", "spotify:track:z"]
+}
+
+test "commands are written as Soloist reads them" {
+    assert Command.Resume.frames() == [sent("play")]
+    assert Command.Seek { ms: 30_000 }.frames() == [sent("seek", ",\"position_ms\":30000")]
+    assert Command.Volume { percent: 65 }.frames() == [sent("set_volume", ",\"volume\":65")]
+    assert Command.Repeat { mode: .One }.frames() == [
+        sent("set_repeat_context", ",\"enabled\":false"),
+        sent("set_repeat_track", ",\"enabled\":true"),
+    ]
+}
+
+test "an address cannot add fields of its own to a command" {
+    let frames = Command.Play { uri: "x\",\"command\":\"pause" }.frames()
+    assert frames == [sent("play", ",\"uri\":\"x\\\",\\\"command\\\":\\\"pause\"")]
+}
+
+test "no text from outside can stop the reader" {
+    verify.property(seed: 2, trials: 2_000) { mut t =>
+        // Real messages with a piece cut out, which breaks them in more ways than noise does.
+        let whole = [SNAPSHOT, IDLE, QUEUE, SONG][t.pick(4)].clone()
+        let from = whole.floor_char_boundary(t.pick(whole.len()))
+        let to = whole.floor_char_boundary(from + t.pick(whole.len() - from))
+        let read_or_refused = try read("${whole[..from]}${whole[to..]}")
+        read_or_refused.is_ok() || read_or_refused.is_err()
+    }
+}
