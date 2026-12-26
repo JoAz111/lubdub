@@ -305,6 +305,18 @@ Looked at on 26 December 2026, in v0.0.23.
 | `ui.kit.slider` | No: it cannot tell a drag that was let go from one that was called off |
 | `http.tls` | No: Blood's TLS is not audited |
 
+## Linux and Windows
+
+The Mac comes first. The other two stay possible: code for one system lives in `app/platform/`, and
+every check compiles the app for all three. Whoever wants to finish one of them needs:
+
+| | Linux | Windows | Where |
+|---|---|---|---|
+| Link it and open it once | To do | To do | `blood build` on that system |
+| Icons | 8 of 10 missing | 8 of 10 missing | `symbol` in `app/view/parts.blood` |
+| Media keys and the system's panel | MPRIS, to do | System Media Transport Controls, to do | `app/platform/panel.blood` |
+| Stay signed in | Written, never run | To do | `app/platform/vault.blood` |
+
 ## Milestones
 
 **0. The shell.** Done. A window with invented music that can be clicked, tested and restyled
