@@ -4,7 +4,8 @@
 
 https://github.com/AzaWoodyy/systol, commit `2ac29ad`. `fit`, `symbol` and `slider` in
 `app/parts.blood`, the script that ends Soloist with the window in `app/platform/platform.blood`,
-the way `app/link.blood` installs and stops Soloist, `clock` in `core/music.blood` and the window loop in `app/main.blood` are
+the way `app/link.blood` installs and stops Soloist, `core/catalog.blood`, the sign-in in `app/signin.blood`, the keychain in
+`app/platform/vault.blood`, `clock` in `core/music.blood` and the window loop in `app/main.blood` are
 adapted from it.
 
 ```

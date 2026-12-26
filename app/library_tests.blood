@@ -1,0 +1,250 @@
+/// The library against a Spotify that is only pretended.
+namespace app.library
+
+/// What the pretended Spotify is asked, and what it does.
+priv struct Pretended {
+    /// How many songs are liked.
+    songs: u64 = 0
+    version: str = "v1"
+    /// The access token that counts, by number.
+    valid: u64 = 1
+    renewals: u64 = 0
+    /// The next answers have this status, so many times.
+    bad: u64 = 0
+    bad_left: u64 = 0
+    asked: Vec<str> = []
+    heard: Vec<core.state.News> = []
+    kept: str = ""
+}
+
+priv fn rows(name: str, from: u64, size: u64, total: u64) -> str {
+    let end = std.num.min(from + size, total)
+    let songs = ["{\"$name\":{\"uri\":\"spotify:track:${total - i}\"}}" for i in from..end]
+    "{\"total\":$total,\"items\":[${std.text.join(songs, ",")}]}"
+}
+
+priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
+    let path = r.url.replace(app.session.API, "")
+    p.asked.push(path.clone())
+    if path.contains("/api/token") {
+        p.renewals += 1
+        p.valid += 1
+        let n = p.valid
+        let body = "{\"access_token\":\"t$n\",\"expires_in\":3600,\"refresh_token\":\"r$n\"}"
+        if !r.body.contains("refresh_token=r${n - 1}") && !r.body.contains("code=yes") {
+            return app.Answer { status: 400, body: r#"{"error":"invalid_grant"}"# }
+        }
+        return app.Answer { status: 200, body }
+    }
+    if p.bad_left > 0 {
+        p.bad_left -= 1
+        return app.Answer { status: p.bad, wait_s: 1 }
+    }
+    if r.token != "t${p.valid}" { return app.Answer { status: 401 } }
+    let parts = path.split("offset=")
+    let from = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
+    let body = if path.starts_with("/me/tracks") { rows("track", from, 50, p.songs) }
+        else if path.contains("/items?") { rows("item", from, 100, p.songs) }
+        else if path.starts_with("/me/playlists") {
+            let list = "{\"uri\":\"spotify:playlist:x\",\"snapshot_id\":\"${p.version}\"}"
+            "{\"total\":1,\"items\":[$list]}"
+        } else if path.contains("devices") { r#"{"devices":[{"id":"d1","name":"Lubdub"}]}"# }
+        else { "" }
+    app.Answer { status: 200, body }
+}
+
+priv layer app.Web.Fake(all: Shared<Mutex<Pretended>>): app.Web {
+    fn ask(requests: Vec<app.Request>) -> Vec<app.Answer> {
+        all.with_mutex { mut p => [p.answer(r) for r in requests] }
+    }
+}
+
+priv layer app.Mail.Fake(all: Shared<Mutex<Pretended>>): app.Mail {
+    fn post(move parcel: app.Parcel) {
+        all.with_mutex { mut p => if parcel is .News(news) { p.heard.push(news.clone()) } }
+    }
+}
+
+priv layer app.Vault.Fake(all: Shared<Mutex<Pretended>>): app.Vault {
+    fn load() -> Option<str> {
+        let kept = all.with_mutex { mut p => p.kept.clone() }
+        if kept.is_empty() { .None } else { .Some(kept) }
+    }
+    fn save(secret: str) -> bool {
+        all.with_mutex { mut p => p.kept = secret.clone() }
+        true
+    }
+    fn clear() -> bool {
+        all.with_mutex { mut p => p.kept = "" }
+        true
+    }
+}
+
+priv const ID: str = "0123456789abcdef0123456789abcdef"
+
+priv fn list(version: str) -> core.music.Collection {
+    core.music.Collection { uri: "spotify:playlist:x", version: version.clone() }
+}
+
+/// Does `jobs` one after the other, and gives back what the window heard.
+priv fn does(
+    all: Shared<Mutex<Pretended>>,
+    d: Desk,
+    shelf: app.shelf.Shelf,
+    move jobs: Vec<Job>,
+) -> Vec<core.state.News>
+    needs { Alone }
+{
+    provide { app.Web.Fake(all), app.Mail.Fake(all), app.Vault.Fake(all) } {
+        for job in jobs { work(d, shelf, job.clone()) catch { why => post(.Trouble(why)) } }
+    }
+    all.with_mutex { mut p => std.mem.take(mut p.heard) }
+}
+
+/// A Lubdub that was signed in before, with a Spotify that has `songs` in each list.
+priv struct Stage { all: Shared<Mutex<Pretended>>, desk: Desk, shelf: app.shelf.Shelf }
+
+/// A computer whose files and clock are only pretended.
+priv bundle Alone = {
+    std.sys.Clock.Test,
+    std.sys.MemFs,
+    std.sys.Net.Live,
+    std.sys.Random.Fixed,
+    std.sys.Stdio.Null,
+}
+
+priv fn stage(songs: u64) -> Stage needs { Alone } {
+    let shelf = app.shelf.Shelf.new(.Some(app.platform.Folders { data: "/data", cache: "/cache" }))
+    if core.account.ClientId.read(ID) is .Some(id) { shelf.keep_client_id(id) }
+    Stage {
+        all: Shared.new_mutex(Pretended { songs, kept: "r1" }), desk: Desk.open(), shelf,
+    }
+}
+
+priv fn Stage.end(move g: Stage) {
+    let Stage { all, desk, .. } = move g
+    desk.release()
+    Shared.release_mutex(move all)
+}
+
+priv fn Stage.does(g: Stage, move jobs: Vec<Job>) -> Vec<core.state.News>
+    needs { Alone }
+{
+    does(g.all, g.desk, g.shelf, move jobs)
+}
+
+priv fn Stage.set(g: Stage, change: |mut Pretended| -> ()) { g.all.with_mutex(change) }
+
+/// The requests since the last look.
+priv fn Stage.asked(g: Stage) -> Vec<str> {
+    g.all.with_mutex { mut p => std.mem.take(mut p.asked) }
+}
+
+/// Of each part of a list that came: where it starts, how long it is, and whether more follows.
+priv fn parts(news: Vec<core.state.News>) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
+    for n in news {
+        if n is .Tracks { offset, tracks, more, .. } { out.push((offset, tracks.len(), more)) }
+    }
+    out
+}
+
+test "a saved sign-in brings the lists, and a long one comes in parts" {
+    provide { Alone } {
+        let g = stage(950)
+        defer g.end()
+        let news = g.does([.FindAccount, .Library, .Tracks { visit: 1, list: list("v1") }])
+        assert news[0] == core.state.News.Account(.SignedIn)
+        assert news[1] is .Library { items } && items.len() == 2
+        assert parts(news) == [(0, 100, true), (100, 400, true), (500, 400, true), (900, 50, false)]
+        // One renewal for all of it, and the new refresh token is the one that is kept.
+        g.set { mut p => assert p.renewals == 1 && p.kept == "r2" }
+    }
+}
+
+test "a list that did not change is not fetched again" {
+    provide { Alone } {
+        let g = stage(120)
+        defer g.end()
+        let liked = Job.Tracks { visit: 1, list: liked() }
+        let _ = g.does([.FindAccount, .Tracks { visit: 1, list: list("v1") }, liked.clone()])
+        let _ = g.asked()
+        assert parts(g.does([.Tracks { visit: 2, list: list("v1") }])) == [(0, 120, false)]
+        assert g.asked().is_empty()
+        // The liked songs have no version, so their first page is compared.
+        assert parts(g.does([liked.clone()])) == [(0, 120, false)]
+        assert g.asked().len() == 1
+        g.set { mut p => p.songs = 121 }
+        assert parts(g.does([liked])) == [(0, 120, false), (0, 121, false)]
+        let changed = g.does([.Tracks { visit: 3, list: list("v2") }])
+        assert parts(changed) == [(0, 120, false), (0, 121, false)]
+    }
+}
+
+test "a refused token is renewed, a short break is sat out, and other errors are told" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let tracks = Job.Tracks { visit: 1, list: list("") }
+        g.set { mut p =>
+            p.bad = 401
+            p.bad_left = 1
+        }
+        assert parts(g.does([.FindAccount, tracks.clone()])).len() == 1
+        g.set { mut p =>
+            assert p.renewals == 2
+            p.bad = 429
+            p.bad_left = 2
+        }
+        assert g.does([.Library]).len() == 1
+        g.set { mut p =>
+            p.bad = 500
+            p.bad_left = 1
+        }
+        assert g.does([.Library]).contains(core.state.News.Trouble(.Refused { status: 500 }))
+    }
+}
+
+test "a sign-in that Spotify ended is forgotten" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        g.set { mut p => p.kept = "stale" }
+        let news = g.does([.FindAccount, .Library, .FindAccount])
+        assert news.contains(core.state.News.Trouble(.Expired))
+        assert news[news.len() - 1] == core.state.News.Account(.SignedOut)
+        g.set { mut p => assert p.kept.is_empty() }
+    }
+}
+
+test "signing out leaves nothing of the account on this computer" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Library, .Tracks { visit: 1, list: list("v1") }])
+        assert g.does([.SignOut]) == [core.state.News.Account(.SignedOut)]
+        g.set { mut p => assert p.kept.is_empty() }
+        assert g.shelf.library().is_empty() && g.shelf.tracks(list("").uri).is_none()
+        // Their app is not the account. It saves them the setup.
+        assert g.shelf.client_id().is_some()
+    }
+}
+
+test "a song starts on our own player, which is looked up once" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let song = Job.PlayIn { context: "spotify:playlist:x", track: "spotify:track:1" }
+        let _ = g.does([.FindAccount, song.clone(), song.clone()])
+        let play = "/me/player/play?device_id=d1"
+        let asked = [a.clone() for a in g.asked() if a.starts_with("/")]
+        assert asked == ["/me/player/devices", play.clone(), play.clone()]
+        // A new Soloist has a new number.
+        g.set { mut p =>
+            p.bad = 404
+            p.bad_left = 1
+        }
+        assert g.does([song]).is_empty()
+        assert g.asked() == [play.clone(), "/me/player/devices", play]
+    }
+}

@@ -8,6 +8,9 @@ pub const LINE: u32 = 0x2a2730
 pub const INK: u32 = 0xf5f3f7
 pub const MUTED: u32 = 0xa19ca8
 pub const FAINT: u32 = 0x77727f
+pub const WRONG: u32 = 0xe5686f
+/// Spotify green would say that we are Spotify. This is the green of our own icon.
+pub const GREEN: u32 = 0x22d874
 
 /// macOS's own font. Each weight is a face of its own.
 pub const TEXT: u8 = ui.FACE_REGULAR

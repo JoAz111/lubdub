@@ -7,9 +7,9 @@ pub const CONFIRM_MS: u64 = 1_500
 /// The most that may wait to be carried out. The window empties the outbox many times a second, so
 /// more than this is a mistake in our code.
 pub const OUTBOX_MAX: u64 = 4_096
-/// Covers stop here, so that a press always finds room.
-priv const OUTBOX_COVERS_MAX: u64 = OUTBOX_MAX / 2
-
+/// How many songs one request may start.
+priv const THESE_MAX: u64 = 100
+priv const LIBRARY_COVERS_MAX: u64 = 300
 /// Only the first songs of the queue are ever on screen.
 priv const UPCOMING_COVERS_MAX: u64 = 10
 
@@ -40,6 +40,23 @@ pub enum Msg {
     OpenKeyPage
     /// Tries once more to start the sound.
     Retry
+    /// What plays and what comes next, instead of a list.
+    ShowNow
+    Account(AccountMsg)
+}
+
+/// What the listener did about their account.
+@derive(Eq, Show, std.Draw)
+pub enum AccountMsg {
+    /// Starts the sign-in with Spotify, or asks for the client ID when it is missing.
+    SignIn
+    /// The field for the client ID now holds this.
+    IdText { text: str }
+    SaveId
+    ChangeId
+    OpenAppsPage
+    StopSignIn
+    SignOut
 }
 
 /// What the outside is asked to do.
@@ -48,13 +65,22 @@ pub enum Effect {
     Soloist(core.soloist.Command)
     /// One song inside a playlist or album. Soloist cannot start there, so the Web API does it.
     PlayIn { context: str, track: str }
+    /// These songs, one after the other. The liked songs are no list that Spotify can start.
+    PlayThese { uris: Vec<str> }
+    /// Looks up who was signed in last.
+    FindAccount
+    /// `.None` for the client ID that is already known.
+    SignIn { id: Option<core.account.ClientId> }
+    StopSignIn
+    SignOut
     LoadLibrary
-    LoadTracks { visit: u64, uri: str }
-    LoadCover { url: str }
+    LoadTracks { visit: u64, list: core.music.Collection }
+    LoadCover { art: core.music.Art }
     /// Starts Soloist, and downloads it first when it is missing.
     StartSound
     SaveKey { key: core.sound.Key }
-    OpenKeyPage
+    /// Shows a web page in the browser.
+    OpenPage { url: str }
 }
 
 /// What the outside answers.
@@ -62,14 +88,18 @@ pub enum Effect {
 pub enum News {
     Soloist(core.soloist.Event)
     Library { items: Vec<core.music.Collection> }
-    Tracks { visit: u64, tracks: Vec<core.music.Track> }
+    /// Songs of a list, from `offset` on. 0 replaces what was there.
+    Tracks { visit: u64, offset: u64, tracks: Vec<core.music.Track>, more: bool }
     LoadFailed { visit: u64 }
+    /// There is no such cover, or it did not come.
+    NoCover { art: core.music.Art }
+    Account(core.account.Account)
+    /// Spotify's page for the sign-in is ready to be shown.
+    SignInPage { url: str }
+    Trouble(core.account.Trouble)
     Sound(core.sound.Sound)
 }
 
-/// A cover on the graphics processor, and the color picked from it. `image` is 0 while it loads.
-@derive(Copy, Eq, Show)
-pub struct Cover { pub image: u32 = 0, pub tint: u32 = 0x3a3640 }
 
 /// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
 @derive(Copy, Eq, Show) pub struct Sight { pub y: f32 = 0.0, pub h: f32 = 0.0 }
@@ -88,15 +118,27 @@ pub struct State {
     pub library: Vec<core.music.Collection> = []
     /// Address of the open collection.
     pub open: str = ""
+    /// Whether the listener picked the page. Until then the first list opens by itself.
+    pub chose: bool = false
     /// Counts the pages opened, so that a late answer for an earlier one is recognized.
     pub visit: u64 = 0
     pub tracks: Vec<core.music.Track> = []
+    /// Whether more of [[tracks]] is on its way.
+    pub more: bool = false
     /// How long all of [[tracks]] take. Kept, since a long list is too long to add up in every
     /// frame.
     pub length_ms: u64 = 0
     pub load: Load = .Waiting
     pub sight: Sight = Sight {}
-    pub covers: Map<str, Cover> = Map.new()
+    pub covers: Covers = Covers {}
+    pub account: core.account.Account = .Unknown
+    /// Whether the page asks for the client ID.
+    pub asks_id: bool = false
+    pub id: str = ""
+    pub id_refused: bool = false
+    pub trouble: Option<core.account.Trouble> = .None
+    /// The last song started here came from the liked songs. Soloist cannot tell.
+    pub from_liked: bool = false
     /// Where the seek bar is held.
     pub scrub: Option<u64> = .None
     /// When to stop waiting for Soloist to confirm.
@@ -106,7 +148,7 @@ pub struct State {
 
 pub fn State.start(now_ms: u64) -> State {
     let s = State { now_ms }
-    s.outbox.push(.LoadLibrary)
+    s.outbox.push(.FindAccount)
     s.outbox.push(.StartSound)
     s
 }
@@ -119,7 +161,13 @@ pub fn State.collection(s: State) -> Option<core.music.Collection> {
 /// The position to show: under the hand that holds the bar, or where the song is.
 pub fn State.position(s: State) -> u64 { s.scrub ?? s.player.position(s.now_ms) }
 
-pub fn State.cover(s: State, url: str) -> Cover { s.covers.lookup(url) ?? Cover {} }
+/// Whether what plays was started from the list at `uri`.
+pub fn State.plays(s: State, uri: str) -> bool {
+    let context = s.player.context
+    if uri != core.music.LIKED { return !uri.is_empty() && context == uri }
+    let elsewhere = ["spotify:playlist:", "spotify:album:"].any({ p => context.starts_with(p) })
+    s.from_liked && !elsewhere
+}
 
 /// How long nothing needs drawing or checking. `.None` lets the window sleep until something
 /// happens.
@@ -143,7 +191,8 @@ pub fn State.is_sound(s: State) -> bool {
     }
     let songs_fit = s.load is .Ready || s.tracks.is_empty()
     let still = s.sound is .Ready || !s.player.is_playing()
-    scrub_fits && songs_fit && still && s.outbox.len() <= OUTBOX_MAX
+    let full = s.outbox.len() <= OUTBOX_MAX
+    scrub_fits && songs_fit && still && full && s.covers.is_sound()
 }
 
 /// The only way into the outbox.
@@ -159,24 +208,51 @@ priv fn press(mut s: State, move c: core.soloist.Command) {
     send(mut s, .Soloist(c))
 }
 
-priv fn want_cover(mut s: State, url: str) {
-    if url.is_empty() || s.covers.contains(url) { return }
-    if s.outbox.len() >= OUTBOX_COVERS_MAX { return }
-    s.covers.insert(url.clone(), Cover {})
-    send(mut s, .LoadCover { url: url.clone() })
+/// Asks for the covers that can be seen, the nearest to the eye first. `rows` are the songs in
+/// sight. Call it whenever something changed: a cover that arrives makes room for the next one.
+pub fn look(mut s: State, rows: (u64, u64)) {
+    let wanted: Vec<core.music.Art> = []
+    if s.player.track is .Some(t) {
+        wanted.push(core.music.Art { url: t.art.clone() })
+        if s.open.is_empty() { wanted.push(core.music.Art { url: t.art.clone(), size: .Large }) }
+    }
+    if s.collection() is .Some(c) {
+        wanted.push(core.music.Art { url: c.poster.clone(), size: .Large })
+        let end = std.num.min(rows.1, s.tracks.len())
+        for i in std.num.min(rows.0, end)..end {
+            wanted.push(core.music.Art { url: s.tracks[i].art.clone() })
+        }
+    } else {
+        for i in 0..std.num.min(s.upcoming.len(), UPCOMING_COVERS_MAX) {
+            wanted.push(core.music.Art { url: s.upcoming[i].art.clone() })
+        }
+    }
+    for i in 0..std.num.min(s.library.len(), LIBRARY_COVERS_MAX) {
+        wanted.push(core.music.Art { url: s.library[i].art.clone() })
+    }
+    for art in s.covers.want(wanted) { send(mut s, .LoadCover { art: art.clone() }) }
 }
 
-pub fn State.hang(mut s: State, url: str, move cover: Cover) { s.covers.insert(url.clone(), cover) }
-
-priv fn open(mut s: State, uri: str) {
-    if uri == s.open && !(s.load is .Failed) { return }
+/// Leaves the open page for the one at `uri`, or for what plays when that is empty.
+priv fn turn_to(mut s: State, uri: str) {
     s.open = uri.clone()
     s.visit += 1
     s.tracks = []
+    s.more = false
     s.length_ms = 0
     s.sight.y = 0.0
     s.load = .Waiting
-    send(mut s, .LoadTracks { visit: s.visit, uri: uri.clone() })
+}
+
+priv fn open(mut s: State, uri: str) {
+    if uri == s.open && !(s.load is .Failed) { return }
+    turn_to(mut s, uri)
+    s.asks_id = false
+    s.trouble = .None
+    match s.collection() {
+        .Some(list) => send(mut s, .LoadTracks { visit: s.visit, list })
+        .None => s.load = .Failed
+    }
 }
 
 priv fn toggle(mut s: State) {
@@ -216,7 +292,15 @@ priv fn set_sound(mut s: State, sound: core.sound.Sound) {
 priv fn play_row(mut s: State, at: u64) {
     if !(s.sound is .Ready) { return }
     let .Some(t) = s.tracks.get_cloned(at) else { return }
-    send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() })
+    s.trouble = .None
+    s.from_liked = s.open == core.music.LIKED
+    if s.from_liked {
+        let uris: Vec<str> = []
+        for i in at..std.num.min(s.tracks.len(), at + THESE_MAX) {
+            uris.push(s.tracks[i].uri.clone())
+        }
+        send(mut s, .PlayThese { uris })
+    } else { send(mut s, .PlayIn { context: s.open.clone(), track: t.uri.clone() }) }
     s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
     s.player.status = .Buffering
     s.player.track = .Some(t)
@@ -246,6 +330,61 @@ priv fn save_key(mut s: State) {
     send(mut s, .SaveKey { key })
 }
 
+priv fn sign_in(mut s: State, move id: Option<core.account.ClientId>) {
+    s.asks_id = false
+    s.trouble = .None
+    s.account = .Browser
+    send(mut s, .SignIn { id })
+}
+
+priv fn save_id(mut s: State) {
+    let .Some(id) = core.account.ClientId.read(s.id) else {
+        s.id_refused = true
+        return
+    }
+    sign_in(mut s, .Some(id))
+}
+
+priv fn set_account(mut s: State, account: core.account.Account) {
+    let before = s.account
+    s.account = account
+    s.trouble = .None
+    if account is .SignedIn {
+        if !(before is .SignedIn) { send(mut s, .LoadLibrary) }
+        return
+    }
+    if account is .Browser { return }
+    // Someone else may be next.
+    s.library = []
+    s.chose = false
+    turn_to(mut s, "")
+}
+
+priv fn update_account(mut s: State, move msg: AccountMsg) {
+    match move msg {
+        .SignIn => match s.account {
+            .NeedsId => s.asks_id = true
+            .SignedOut => sign_in(mut s, .None)
+            .Unknown | .Browser | .SignedIn => {}
+        }
+        .IdText { text } => {
+            s.id = text
+            s.id_refused = false
+        }
+        .SaveId => save_id(mut s)
+        .ChangeId => {
+            s.asks_id = true
+            if s.account is .Browser { send(mut s, .StopSignIn) }
+        }
+        .OpenAppsPage => send(mut s, .OpenPage { url: core.account.APPS_PAGE.clone() })
+        .StopSignIn => {
+            s.asks_id = false
+            if s.account is .Browser { send(mut s, .StopSignIn) }
+        }
+        .SignOut => if s.account is .SignedIn { send(mut s, .SignOut) }
+    }
+}
+
 /// Shows the change at once. Soloist's next event confirms or corrects it.
 pub fn update(mut s: State, move msg: Msg) {
     match move msg {
@@ -253,7 +392,10 @@ pub fn update(mut s: State, move msg: Msg) {
             s.confirm_by_ms = .None
             send(mut s, .Soloist(.GetState))
         }
-        .Open { uri } => open(mut s, uri)
+        .Open { uri } => {
+            s.chose = true
+            open(mut s, uri)
+        }
         .PlayRow { at } => play_row(mut s, at)
         .Enqueue { at } => if s.tracks.get_cloned(at) is .Some(t) {
             press(mut s, .Enqueue { uri: t.uri })
@@ -287,11 +429,17 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .SaveKey => save_key(mut s)
         .ChangeKey => set_sound(mut s, .NeedsKey)
-        .OpenKeyPage => send(mut s, .OpenKeyPage)
+        .OpenKeyPage => send(mut s, .OpenPage { url: core.sound.KEY_PAGE.clone() })
         .Retry => {
             set_sound(mut s, .Starting)
             send(mut s, .StartSound)
         }
+        .ShowNow => {
+            s.chose = true
+            s.asks_id = false
+            if !s.open.is_empty() { turn_to(mut s, "") }
+        }
+        .Account(about) => update_account(mut s, about)
     }
 }
 
@@ -323,12 +471,7 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         }
         .Context { uri } => s.player.context = uri
         .Device { active } => s.player.active = active
-        .Queue { upcoming } => {
-            s.upcoming = upcoming
-            for i in 0..std.num.min(s.upcoming.len(), UPCOMING_COVERS_MAX) {
-                want_cover(mut s, s.upcoming[i].art.clone())
-            }
-        }
+        .Queue { upcoming } => s.upcoming = upcoming
         // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
         // would go on forever.
         .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
@@ -339,8 +482,6 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         let same = s.player.track.is_some() && song_uri(s) == before
         s.scrub = if same { .Some(std.num.min(ms, s.player.length_ms())) } else { .None }
     }
-    let art = if s.player.track is .Some(t) { t.art.clone() } else { "" }
-    want_cover(mut s, art)
 }
 
 pub fn receive(mut s: State, move news: News) {
@@ -348,21 +489,37 @@ pub fn receive(mut s: State, move news: News) {
         .Soloist(event) => hear(mut s, event)
         .Library { items } => {
             s.library = items
-            let urls = s.library.map({ c => c.art.clone() })
-            for url in urls { want_cover(mut s, url) }
-            if s.open.is_empty() && s.library.len() > 0 {
+            if !s.chose && s.open.is_empty() && s.library.len() > 0 {
                 let first = s.library[0].uri.clone()
                 open(mut s, first)
             }
         }
-        .Tracks { visit, tracks } => if visit == s.visit {
-            s.length_ms = 0
-            for t in tracks { s.length_ms = s.length_ms.saturating_add(t.duration_ms) }
-            s.tracks = tracks
-            s.load = .Ready
+        .Tracks { visit, offset, tracks, more } => {
+            if visit == s.visit { add_tracks(mut s, offset, tracks, more) }
         }
         // Songs that are already here stay.
         .Sound(sound) => set_sound(mut s, sound)
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
+        .NoCover { art } => s.covers.lose(art)
+        .Account(account) => set_account(mut s, account)
+        // Stopped meanwhile: nobody waits for the page.
+        .SignInPage { url } => if s.account is .Browser { send(mut s, .OpenPage { url }) }
+        .Trouble(why) => {
+            if why is .Expired { set_account(mut s, .SignedOut) }
+            s.trouble = .Some(why)
+        }
     }
+}
+
+priv fn add_tracks(mut s: State, offset: u64, move tracks: Vec<core.music.Track>, more: bool) {
+    if offset == 0 {
+        s.tracks = []
+        s.length_ms = 0
+    }
+    // A gap: something in between was lost, and what follows would be in the wrong place.
+    if offset != s.tracks.len() { return }
+    for t in tracks { s.length_ms = s.length_ms.saturating_add(t.duration_ms) }
+    s.tracks.append_move(tracks)
+    s.more = more
+    s.load = .Ready
 }

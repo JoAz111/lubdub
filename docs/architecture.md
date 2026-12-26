@@ -1,11 +1,12 @@
 # Architecture
 
-Draft 4, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
+Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 
-**Built so far:** the window and its logic, a pretend player, and everything around Soloist:
-download, key, start, restart, messages both ways, and covers.
-**Not tried:** pairing and playing with a real account.
-**Not built:** sign-in, your library, search, media keys and an installer.
+**Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
+sign-in, playlists, liked songs, and starting a song in a list.
+**Tried with a real account:** pairing, playing and covers.
+**Not yet tried with one:** sign-in, the library, and starting a song in a list.
+**Not built:** search, saved albums, media keys and an installer.
 
 ## Goals
 
@@ -58,6 +59,8 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `core.state` | State, messages, update logic | Touch the network, disk or window | Built |
 | `core.soloist` | Turns Soloist's JSON into events, and commands into JSON | Do any I/O | Built |
 | `core.sound` | What stands between you and sound, and what a key looks like | Do any I/O | Built |
+| `core.account` | Who is signed in, what can go wrong, and what a client ID looks like | Do any I/O | Built |
+| `core.catalog` | Turns the Web API's JSON into our values | Do any I/O | Built |
 | `app.look` | Colours, sizes, type, picking a cover's colour | Know about Spotify | Built |
 | `app.view` | Draws the state | Change it | First version |
 | `app.demo` | Pretends to be everything outside | Use the network | Built |
@@ -66,8 +69,12 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.covers` | Downloads and decodes covers | Touch the window | Built |
 | `app.bell` | Wakes the window from another thread | Carry anything | Built |
 | `app/platform/` | What differs per system: folders, downloads, later media keys and credentials | Contain app logic | Started |
-| `app.spotify` | Sign-in, Web API requests, paging, rate limits | Decide what is playing | Later |
-| `app.store` | Local cache of library data and artwork | Hold secrets | Later |
+| `app.Web` | A service: requests to Spotify through `curl` | Know what they mean | Built |
+| `app.Vault` | A service: the refresh token, in the system's own store | Hold anything else | Built, not on Windows |
+| `app.signin` | One sign-in, from Spotify's page back to us | Keep the token | Built |
+| `app.session` | Tokens, their renewal, and breaks that Spotify wants | Know about lists | Built |
+| `app.library` | Playlists, liked songs, paging, starting a song | Decide what is playing | Built |
+| `app.shelf` | The lists as files, for the next start | Hold secrets | Built |
 
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
@@ -97,6 +104,9 @@ whether something happened.
 
 Blood can't watch a socket from a window on Windows yet, so there the window looks every 100 ms.
 
+The library has three threads: account, lists, and presses. A press never waits for a long list, and
+opening another list ends the loading of the last one.
+
 - Wake once per batch of messages, not once per message.
 - No repeating timers when idle. The seek bar only ticks while music plays and it's visible.
 - Every page load carries a number, so late answers for a page you left are dropped.
@@ -113,8 +123,12 @@ Blood can't watch a socket from a window on Windows yet, so there the window loo
 | Play from Liked Songs | Web API, with a list of song URIs |
 
 Soloist's `play` takes one URI and no starting point, so clicking a row in a playlist has to
-go through the Web API. That call needs Soloist's Connect device ID, found by matching a
-unique device name in the account's device list. Send `activate` first.
+go through the Web API. That call needs Soloist's Connect device ID, found once by its name in the
+account's device list, and looked up again when Spotify no longer knows it. Two computers that both
+run Lubdub have the same name, and the first one listed gets the song.
+
+Liked songs are no list that the Web API can start, so it gets up to 100 songs from the pressed one
+on. Soloist can't tell that they came from there, so `core.state` remembers it.
 
 ## Soloist
 
@@ -140,24 +154,29 @@ port. A random port reduces this but doesn't remove it.
 
 - Authorization Code with PKCE, in the default browser, returning to a temporary listener on
   `127.0.0.1`. Check `state`, accept one request, then close it.
-- Refresh token in the system's credential store. On the Mac that is Keychain, through `ui.desktop`'s `CredentialHost`. Access token in memory.
+- Refresh token in the system's credential store. On the Mac that is
+  Keychain, through Apple's `security`: an unsigned app would have to ask for the Mac's password
+  after every new version. On Linux it is `secret-tool`. On Windows nothing is kept yet, so you sign
+  in at every start. The access token stays in memory.
 - All HTTPS goes through the system's own `curl`. Blood's TLS and cryptography are unaudited. A token
   must reach it through standard input, because other programs can read a command's arguments.
 - Never log tokens, keys or full authorisation URLs.
 
 ## Cache
 
-- SQLite through Blood's `bsqlite`. Everything in it can be downloaded again, so if it breaks,
-  delete it and start over.
-- Show cached data at once, then refresh. Keep whole Liked Songs lists, not just one page.
-- Artwork is kept on disk up to a fixed size, oldest removed first.
-- On HTTP 429, wait as long as `Retry-After` says. Merge identical requests.
+- One JSON file for each list, in the private data folder. All of it can be downloaded again, so a
+  file that can't be read counts as missing. Signing out deletes them.
+- Show the saved list at once, then ask Spotify. A playlist with the same `snapshot_id` is not asked
+  for at all. Liked songs have none, so their length and first page are compared.
+- On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. Spotify
+  limits the total number of requests, so not asking twice matters.
+- Later: artwork on disk up to a fixed size, oldest removed first.
 
 ## Artwork
 
-1. Look in GPU images, then disk, then download.
-2. Decode and resize to the size on screen, off the UI thread.
-3. Upload a few per frame on the UI thread, and release those long out of view.
+1. Only covers in sight are fetched, at most 32 at once, so a fast scroll leaves no long line.
+2. Decode and resize off the UI thread: 108 pixels for a row, 400 for the head of a page.
+3. Keep at most 800 on the graphics processor, and release those out of view the longest.
 4. Pick a background colour and darken it until white text has a contrast of at least 4.5.
 
 Spotify's design rules forbid cropping, blurring, animating or covering artwork. The glow
@@ -196,7 +215,7 @@ Blood lets tests swap out services, which suits this app:
 | 2 | Pin Blood v0.0.23 | Done |
 | 3 | HTTPS through the system's own `curl`, not Blood's TLS | Done for covers and Soloist |
 | 4 | Interface in Blood's `ui`, not Rune | Chosen, works in the demo |
-| 5 | `bsqlite` for the cache | Proposed |
+| 5 | One JSON file for each saved list, not `bsqlite` | Done |
 | 6 | The name is Lubdub, the sound of a heartbeat | Agreed |
 | 7 | Our own app, not a fork | Chosen |
 | 8 | The outside is a Blood service with `Demo` and `Live` layers | Done |
@@ -232,8 +251,8 @@ MIT, so code can be reused with its notice in `NOTICE.md`.
 **0. The shell.** Done. A window with invented music that can be clicked, tested and restyled
 without an account.
 
-**1. Real sound.** In progress. Point 3 is done, and the rest needs an account. The
-window shows and controls what Soloist plays. It passes when:
+**1. Real sound.** Points 1 to 3 are done. Point 4 moves to milestone 3, and nobody has timed the hour yet.
+The window shows and controls what Soloist plays. It passes when:
 
 1. Soloist starts, pairs and plays.
 2. The window shows song changes and can pause.
@@ -241,7 +260,7 @@ window shows and controls what Soloist plays. It passes when:
 4. A media key works.
 5. It plays for an hour without crashing or steadily growing in memory.
 
-**2. Your library.** Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
+**2. Your library.** Built, and to be tried with a real account. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
 playlist.
 
 **3. Everyday use.** Search, the queue, the cache, an app icon and an installer.

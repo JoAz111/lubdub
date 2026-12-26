@@ -2,8 +2,6 @@
 namespace app.view
 
 priv const CARD_W: f32 = 460.0
-/// Spotify green would say that we are Spotify. This is the green of our own icon.
-priv const GREEN: u32 = 0x22d874
 
 /// A button with words on it. `strong` marks the one to press next.
 priv fn word_button(
@@ -13,7 +11,7 @@ priv fn word_button(
     strong: bool,
     move msg: core.state.Msg,
 ) {
-    let c = app.look.color(if strong { GREEN } else { app.look.RAISED })
+    let c = app.look.color(if strong { app.look.GREEN } else { app.look.RAISED })
     let st = v.style(ui.Style {
         font: ui.Font.sized(13.0, app.look.SEMIBOLD),
         color: .Some(app.look.color(if strong { app.look.GROUND } else { app.look.INK })),
@@ -31,6 +29,19 @@ priv fn say(mut v: ui.View<core.state.Msg>, key: str, text: str, rgb: u32) {
     v.text_box(key, text, .Fill, .Hug, st)
 }
 
+priv fn field_style(mut v: ui.View<core.state.Msg>, empty: bool, refused: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(14.0, app.look.TEXT),
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 10.0),
+        color: .Some(app.look.color(if empty { app.look.MUTED } else { app.look.INK })),
+        caret_ink: .Some(app.look.color(app.look.INK)),
+        bg: .Some(app.look.color(app.look.SIDEBAR)),
+        border_w: 1.0,
+        border: .Some(app.look.color(if refused { app.look.WRONG } else { app.look.LINE })),
+    })
+}
+
 priv const PLAYER: str = "The sound comes from Soloist, Spotify's own player without a window."
 priv const NEEDS: str = "You need Spotify Premium and a free key. Lubdub does the rest."
 
@@ -39,23 +50,13 @@ priv fn key_form(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     say(mut v, "needs", NEEDS, app.look.MUTED)
     say(mut v, "one", "1. Create a key on Spotify's page.", app.look.INK)
     say(mut v, "two", "2. Paste it here. It stays on this computer.", app.look.INK)
-    let empty = s.key.is_empty()
-    let field = v.style(ui.Style {
-        font: ui.Font.sized(14.0, app.look.TEXT),
-        radius: 8.0,
-        pad: ui.Insets.xy(12.0, 10.0),
-        color: .Some(app.look.color(if empty { app.look.MUTED } else { app.look.INK })),
-        caret_ink: .Some(app.look.color(app.look.INK)),
-        bg: .Some(app.look.color(app.look.SIDEBAR)),
-        border_w: 1.0,
-        border: .Some(app.look.color(if s.key_refused { 0xe5686f } else { app.look.LINE })),
-    })
+    let field = field_style(mut v, s.key.is_empty(), s.key_refused)
     v.field("key", "Soloist key", s.key, ui.FieldSpec { h: .Fixed(40.0), style: field }) {
         move text => .KeyText { text }
     }
     v.on_key(.Enter, ui.Mods {}, .SaveKey)
     if s.key_refused {
-        say(mut v, "refused", "That does not look like a key. Copy it once more.", 0xe5686f)
+        say(mut v, "refused", "That does not look like a key. Copy it once more.", app.look.WRONG)
     }
     v.row("go", ui.Box { gap: 10.0 }) { mut v =>
         word_button(mut v, "save", "Set up", true, .SaveKey)

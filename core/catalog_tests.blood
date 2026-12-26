@@ -1,0 +1,54 @@
+namespace core.catalog
+
+priv const ROWS: str = r#"{"total":4,"items":[
+{"item":{"uri":"spotify:track:a","name":"A","duration_ms":1000,
+ "artists":[{"name":"One"},{"name":null},{"name":"Two"}],
+ "album":{"name":"Rec","images":[{"url":"640","width":640},{"url":"300","width":300},
+ {"url":"64","width":64}]}},"track":true_},
+null,
+{"item":null},
+{"item":{"uri":"spotify:episode:e","name":"E","images":[{"url":"own","width":null}],
+ "show":{"name":"Show"}}}]}"#
+
+test "a page keeps what can be played and counts what was sent" {
+    // Spotify still fills the old field beside the new one.
+    let page = tracks(ROWS.replace(r#","track":true_"#, ""))?
+    assert page.sent == 4 && page.total == 4 && page.items.len() == 2
+    let a = page.items[0]
+    assert a.artist == "One, Two" && a.album == "Rec" && a.art == "300"
+    assert page.items[1].album == "Show" && page.items[1].art == "own"
+}
+
+test "liked songs come under another name" {
+    let page = tracks(r#"{"items":[{"track":{"uri":"spotify:track:b"}}],"total":900}"#)?
+    assert page.items[0].title == "Untitled" && page.total == 900
+}
+
+test "a playlist has a small and a large cover, or none" {
+    let page = playlists(r#"{"items":[{"uri":"p","name":"P","snapshot_id":"v1",
+        "owner":{"display_name":"Me"},"images":[{"url":"640","width":640},
+        {"url":"300","width":300}]},{"uri":"q","images":null}],"total":2}"#)?
+    let p = page.items[0]
+    assert (p.art.clone(), p.poster.clone(), p.version.clone()) == ("300", "640", "v1")
+    assert page.items[1].art.is_empty()
+}
+
+test "nothing that arrives stops us" {
+    verify.property(seed: 7, trials: 2_000) { mut t =>
+        // A page cut short or with one byte changed.
+        let bytes: Vec<u8> = []
+        for b in std.bytes.of_str(ROWS.replace("true_", "null")) { bytes.push(b) }
+        bytes.truncate(t.pick(bytes.len() + 1))
+        if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.draw<u8>() }
+        let text = std.text.from_utf8(bytes) ?? ""
+        let _ = (try tracks(text), try playlists(text), device(text, "x"), reason(text))
+        true
+    }
+}
+
+test "our player is found by its name" {
+    let json = r#"{"devices":[{"id":null,"name":"Lubdub"},{"id":"7","name":"Lubdub"}]}"#
+    assert device(json, "Lubdub") == .Some("7") && device(json, "Phone").is_none()
+    assert reason(r#"{"error":{"status":404,"reason":"NO_ACTIVE_DEVICE"}}"#) == "NO_ACTIVE_DEVICE"
+    assert reason("<html>").is_empty()
+}

@@ -90,6 +90,7 @@ priv fn library() -> Vec<core.music.Collection> {
                 title: LISTS[i].clone(),
                 by: "You",
                 art: "demo:$i",
+                poster: "demo:$i",
             }
         )
     }
@@ -177,13 +178,16 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             g.queue = songs(n + 1, 10)
             [g.snapshot(), .Soloist(.Queue { upcoming: g.queue.clone() })]
         }
+        .PlayThese { uris } => g.obey(.Play { uri: uris[0].clone() }, now_ms)
+        .FindAccount | .SignIn { .. } => [.Account(.SignedIn)]
+        .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => [.Library { items: library() }]
-        .LoadTracks { visit, uri } => {
-            let n = number(uri.replace("list:", ""))
-            [.Tracks { visit, tracks: songs(n * 2, g.songs) }]
+        .LoadTracks { visit, list } => {
+            let n = number(list.uri.replace("list:", ""))
+            [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
-        .LoadCover { .. } | .OpenKeyPage => []
+        .LoadCover { .. } | .OpenPage { .. } => []
     }
 }
 
@@ -228,9 +232,9 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside {
     defer drop(move all)
     fn ask(move effect: core.state.Effect, now_ms: u64) {
         all.with_mutex { mut p =>
-            if effect is .LoadCover { url } {
+            if effect is .LoadCover { art } {
                 let (w, h) = (SIDE.to_u32(), SIDE.to_u32())
-                p.out.push(.Picture { url: url.clone(), w, h, pixels: paint(url) })
+                p.out.push(.Picture { art: art.clone(), w, h, pixels: paint(art.url) })
             }
             for news in p.stage.answer(effect, now_ms) { p.out.push(.News(news.clone())) }
         }

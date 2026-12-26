@@ -1,0 +1,21 @@
+namespace app.signin
+
+priv fn visit(target: str) -> Visit {
+    read_visit("GET $target HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "ours")
+}
+
+test "only Spotify's answer to our own question counts" {
+    assert visit("/callback?code=abc%2D&state=ours") == .Code { code: "abc-" }
+    assert visit("/callback?error=access_denied&state=ours") == .Denied
+    for other in [
+        "/callback?code=abc", "/callback?code=abc&state=theirs", "/callback?state=ours",
+        "/other?code=abc&state=ours", "/favicon.ico", "/", "",
+    ] { assert visit(other) == .Stranger }
+    assert read_visit("POST /callback?code=a&state=ours HTTP/1.1", "ours") == .Stranger
+}
+
+test "the challenge is the one from the standard" {
+    // RFC 7636, appendix B.
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    assert challenge(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}

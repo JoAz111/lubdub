@@ -1,0 +1,95 @@
+/// Which covers are here, which are on their way, and which have to go. The window says what it
+/// can see, and nothing else is fetched.
+namespace core.state
+
+/// How many may be on their way at once. Few, so that a fast scroll does not leave a long line of
+/// covers that nobody looks at anymore.
+priv const LOADING_MAX: u64 = 32
+/// How many are kept. The largest take 640 KB each, and most take 46.
+priv const COVERS_MAX: u64 = 800
+/// How many go at once when it is full, so that this is rare.
+priv const LEAVE_AT_ONCE: u64 = 200
+
+/// A cover on the graphics processor, and the color picked from it. `image` is 0 without one.
+@derive(Copy, Eq, Show)
+pub struct Cover {
+    pub image: u32 = 0
+    pub tint: u32 = 0x3a3640
+    pub load: Load = .Waiting
+    /// When it was last wanted, counted in calls of [[Covers.want]].
+    pub seen: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Covers {
+    priv all: Map<core.music.Art, Cover> = Map.new()
+    priv loading: u64 = 0
+    priv looks: u64 = 0
+    /// Images nobody needs anymore, for the window to give back.
+    pub retired: Vec<u32> = []
+}
+
+pub fn Covers.of(c: Covers, url: str, size: core.music.Size) -> Cover {
+    c.all.lookup(core.music.Art { url: url.clone(), size }) ?? Cover {}
+}
+
+pub fn Covers.is_sound(c: Covers) -> bool {
+    c.loading <= LOADING_MAX && c.all.len() <= COVERS_MAX
+}
+
+/// Remembers what is in sight, and gives back what has to be fetched for it.
+pub fn Covers.want(mut c: Covers, wanted: Vec<core.music.Art>) -> Vec<core.music.Art> {
+    c.looks += 1
+    let missing: Vec<core.music.Art> = []
+    for art in wanted {
+        if art.url.is_empty() { continue }
+        if c.all.lookup(art) is .Some(have) {
+            c.all.insert(art.clone(), Cover { seen: c.looks, ..have })
+        } else { missing.push(art.clone()) }
+    }
+    let fetch: Vec<core.music.Art> = []
+    for art in missing {
+        if c.loading >= LOADING_MAX { break }
+        // The same one twice.
+        if c.all.contains(art) { continue }
+        if c.all.len() >= COVERS_MAX { c.retire() }
+        if c.all.len() >= COVERS_MAX { break }
+        c.all.insert(art.clone(), Cover { seen: c.looks })
+        c.loading += 1
+        fetch.push(art.clone())
+    }
+    fetch
+}
+
+/// Drops those that were out of sight the longest.
+priv fn Covers.retire(mut c: Covers) {
+    let old: Vec<(u64, core.music.Art)> = []
+    for art in c.all.keys() {
+        let cover = c.all.lookup(art) ?? continue
+        if cover.seen < c.looks && !(cover.load is .Waiting) { old.push((cover.seen, art.clone())) }
+    }
+    old.sort_by_key { o => o.0 }
+    old.truncate(LEAVE_AT_ONCE)
+    for (_, art) in old {
+        if c.all.remove(art) is .Some(cover) && cover.image != 0 { c.retired.push(cover.image) }
+    }
+}
+
+/// Ends the wait for `art`. False when nobody waited for it.
+priv fn Covers.settle(mut c: Covers, art: core.music.Art, move cover: Cover) -> bool {
+    let .Some(before) = c.all.lookup(art) else { return false }
+    if !(before.load is .Waiting) { return false }
+    c.all.insert(art.clone(), Cover { seen: before.seen, ..cover })
+    c.loading -= 1
+    true
+}
+
+pub fn Covers.hang(mut c: Covers, art: core.music.Art, image: u32, tint: u32) {
+    // Not ours to show, so the window gets it back.
+    if !c.settle(art, Cover { image, tint, load: .Ready }) { c.retired.push(image) }
+}
+
+/// It stays empty and is not asked for again until it had to make room.
+pub fn Covers.lose(mut c: Covers, art: core.music.Art) {
+    let _ = c.settle(art, Cover { load: .Failed })
+}

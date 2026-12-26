@@ -62,8 +62,10 @@ priv fn side_item(
             "row",
             ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0, pad: ui.Insets.xy(8.0, 0.0) },
         ) { mut v =>
-            cover(mut v, s, "art", c.art, 34.0, app.look.RADIUS_SMALL)
-            let playing = s.player.context == c.uri && s.player.is_playing()
+            if c.uri == core.music.LIKED { heart(mut v, 34.0, app.look.RADIUS_SMALL) } else {
+                cover(mut v, s, "art", c.art, 34.0, app.look.RADIUS_SMALL)
+            }
+            let playing = s.plays(c.uri) && s.player.is_playing()
             line(
                 mut v,
                 "title",
@@ -86,10 +88,38 @@ priv fn side_item(
     }
 }
 
+/// The way back to what plays and what comes next.
+priv fn now_item(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let on = s.open.is_empty()
+    let paper = app.look.color(app.look.INK)
+    let hit = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0),
+        radius: 8.0,
+        focus_for: v.scope_id().child("now").child("in").child("hit"),
+        bg: .Some(paper.with_alpha(if on { LIT } else { 0.0 })),
+        hover_bg: .Some(paper.with_alpha(if on { LIT * 1.4 } else { LIT * 0.5 })),
+    })
+    v.row("now", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        v.stack("in", ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
+            v.button_box("hit", "Now playing", .Fill, .Fill, hit, .ShowNow)
+            v.row(
+                "row",
+                ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) },
+            ) { mut v =>
+                v.decorative()
+                let face = font(13.0, if on { app.look.SEMIBOLD } else { app.look.TEXT })
+                let st = ink(mut v, face, if on { app.look.INK } else { app.look.MUTED })
+                v.text("t", "Now playing", st)
+            }
+        }
+    }
+}
+
 priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     v.col("side", ui.Box { w: .Fixed(app.look.SIDEBAR_W), h: .Fill, style: ground }) { mut v =>
         v.spacer("lights", .Fill, .Fixed(app.look.HEAD_H))
+        now_item(s, mut v)
         v.row(
             "head",
             ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) },
@@ -99,13 +129,8 @@ priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         }
         v.scroll("lists", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
             for i in 0..s.library.len() { side_item(s, s.library[i], i, mut v) }
-            if s.library.is_empty() {
-                v.row("none", ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
-                    let quiet = ink(mut v, font(13.0), app.look.FAINT)
-                    v.text_box("t", "Your playlists are not here yet.", .Fill, .Hug, quiet)
-                }
-            }
         }
+        account(s, mut v)
     }
 }
 
@@ -143,7 +168,9 @@ priv fn hero(
     let side = HERO_H
     let room = width - side - 24.0
     v.row("hero", ui.Box { w: .Fixed(width), h: .Fixed(side), align: .End, gap: 24.0 }) { mut v =>
-        cover(mut v, s, "art", c.art, side, app.look.RADIUS)
+        if c.uri == core.music.LIKED { heart(mut v, side, app.look.RADIUS) } else {
+            cover(mut v, s, "art", c.poster, side, app.look.RADIUS)
+        }
         v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
             line(mut v, "title", c.title, room, font(40.0, app.look.BOLD), app.look.INK)
             let about = if s.load is .Ready {
@@ -151,7 +178,7 @@ priv fn hero(
             } else { c.by.clone() }
             line(mut v, "about", about, room, font(13.0), 0xd4d0da)
             v.spacer("gap", .Fill, .Fixed(8.0))
-            let here = s.player.context == s.open
+            let here = s.plays(s.open)
             let on = here && s.player.is_playing()
             play_button(
                 mut v,
@@ -248,7 +275,7 @@ priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>
         }
         return
     }
-    glow(app.look.color(s.cover(t.art).tint), mut v)
+    glow(app.look.color(s.covers.of(t.art, .Large).tint), mut v)
     let pad = ui.Insets {
         left: app.look.GAP,
         top: app.look.HEAD_H + 12.0,
@@ -313,11 +340,15 @@ priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             setup(s, mut v)
             return
         }
+        if s.asks_id || s.account is .Browser {
+            sign_in(s, mut v)
+            return
+        }
         let .Some(c) = s.collection() else {
             now_page(s, inner, mut v)
             return
         }
-        let tint = app.look.color(s.cover(c.art).tint)
+        let tint = app.look.color(s.covers.of(c.poster, .Large).tint)
         glow(tint, mut v)
         v.scroll(
             "rows${s.visit}",
@@ -341,6 +372,7 @@ priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                 v.spacer("below", .Fill, .Fixed((s.tracks.len() - end).to_f32() * app.look.ROW_H))
             }
             let quiet = ink(mut v, font(13.0), app.look.MUTED)
+            if s.more { v.text("more", "Loading the rest…", quiet) }
             match s.load {
                 .Waiting => v.text("wait", "Loading…", quiet)
                 .Failed => v.text("failed", "This list did not load.", quiet)
@@ -486,7 +518,7 @@ pub fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         let cmd = ui.Mods { cmd: true }
         // Without sound there is nothing to pause, and the space belongs to the field for the key.
-        if s.sound is .Ready { v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle) }
+        if s.sound is .Ready && !s.asks_id { v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle) }
         v.key(.Right, cmd, .Next)
         v.key(.Left, cmd, .Previous)
         let volume = s.player.volume

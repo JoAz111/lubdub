@@ -1,0 +1,77 @@
+/// What Lubdub remembers of the library between two starts, as files that only this user can read.
+/// All of it can be fetched again. A file that cannot be read is as good as none.
+namespace app.shelf
+
+/// The songs of one list as they were at `version`.
+@derive(std.Json, Eq)
+pub struct Songs { pub version: str, pub total: u64, pub tracks: Vec<core.music.Track> }
+
+/// `.None` when the system did not say where files are kept.
+pub struct Shelf { priv at: Option<str> }
+
+priv const FILE_MAX: u64 = 64 * 1024 * 1024
+
+pub fn Shelf.new(folders: Option<app.platform.Folders>) -> Shelf {
+    Shelf { at: if folders is .Some(f) { .Some(f.data.clone()) } else { .None } }
+}
+
+priv fn read<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read_regular_bounded(path, FILE_MAX)).ok()?
+    (try std.json.decode_bytes<T>(bytes)).ok()
+}
+
+/// A file that cannot be written means only that we ask Spotify again.
+priv fn Shelf.write(s: Shelf, name: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(at) = s.at else { return }
+    if !app.platform.private_folder(at) { return }
+    try {
+        std.sys.Fs.make_dir_all("$at/lists")?
+        std.sys.Fs.write_atomic("$at/$name", text)?
+    } catch { e => std.sys.Stdio.eprintln("lubdub: $e") }
+}
+
+pub fn Shelf.client_id(s: Shelf) -> Option<core.account.ClientId> needs { std.sys.Fs } {
+    let at = s.at.clone()?
+    core.account.ClientId.read((try std.sys.Fs.read_text("$at/client-id")).ok()?)
+}
+
+pub fn Shelf.keep_client_id(s: Shelf, id: core.account.ClientId)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write("client-id", id.text())
+}
+
+pub fn Shelf.library(s: Shelf) -> Vec<core.music.Collection> needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return [] }
+    read<Vec<core.music.Collection>>("$at/lists/library.json") ?? []
+}
+
+pub fn Shelf.keep_library(s: Shelf, all: Vec<core.music.Collection>)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write("lists/library.json", std.json.encode(all))
+}
+
+/// The address comes from outside, so it is no name for a file.
+priv fn file_of(uri: str) -> str {
+    let hex: Vec<u8> = []
+    for b in std.crypto.sha256(uri) { hex.push_hex(b.to_u64(), 2, .Lower) }
+    "lists/${std.text.from_utf8(hex) ?? ""}.json"
+}
+
+pub fn Shelf.tracks(s: Shelf, uri: str) -> Option<Songs> needs { std.sys.Fs } {
+    read<Songs>("${s.at.clone()?}/${file_of(uri)}")
+}
+
+pub fn Shelf.keep_tracks(s: Shelf, uri: str, songs: Songs)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write(file_of(uri), std.json.encode(songs))
+}
+
+/// Drops the lists of whoever signed out. Says whether they are gone.
+pub fn Shelf.clear(s: Shelf) -> bool needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return true }
+    let lists = "$at/lists"
+    !app.platform.is_there(lists) || (try std.sys.Fs.remove_tree(lists)).is_ok()
+}

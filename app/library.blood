@@ -1,0 +1,311 @@
+/// The listener's library: who is signed in, their lists, and starting a song in one. Three
+/// threads serve it, one for each [[Lane]], so that a press never waits for a long list.
+namespace app.library
+
+@derive(Eq, Show)
+pub enum Job {
+    FindAccount
+    SignIn { id: Option<core.account.ClientId> }
+    /// Any job ends the wait for the browser. This one does nothing else.
+    StopSignIn
+    SignOut
+    Library
+    Tracks { visit: u64, list: core.music.Collection }
+    PlayIn { context: str, track: str }
+    PlayThese { uris: Vec<str> }
+}
+
+@derive(Copy, Eq, Show) pub enum Lane { Account, Tracks, Presses }
+
+pub fn Job.lane(j: Job) -> Lane {
+    match j {
+        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
+        .Tracks { .. } => .Tracks
+        .PlayIn { .. } | .PlayThese { .. } => .Presses
+    }
+}
+
+priv const JOBS_MAX: u64 = 64
+
+/// Where the window leaves its jobs. Linear through its fields, since threads share it.
+pub struct Desk {
+    priv account: std.sync.Channel<Job>
+    priv tracks: std.sync.Channel<Job>
+    priv presses: std.sync.Channel<Job>
+    priv session: Mutex<app.session.Session>
+}
+
+pub fn Desk.open() -> Desk {
+    Desk {
+        account: std.sync.Channel.new(JOBS_MAX),
+        tracks: std.sync.Channel.new(JOBS_MAX),
+        presses: std.sync.Channel.new(JOBS_MAX),
+        session: Mutex.new(app.session.Session.new()),
+    }
+}
+
+/// Never waits. A full lane loses the job: so many wait only when Spotify does not answer.
+pub fn Desk.tell(d: Desk, move job: Job) {
+    let _ = match job.lane() {
+        .Account => d.account.try_send(job)
+        .Tracks => d.tracks.try_send(job)
+        .Presses => d.presses.try_send(job)
+    }
+}
+
+pub fn Desk.shut(d: Desk) {
+    d.account.close()
+    d.tracks.close()
+    d.presses.close()
+}
+
+pub fn Desk.release(move d: Desk) {
+    let Desk { account, tracks, presses, session } = move d
+    std.sync.Channel.release(move account)
+    std.sync.Channel.release(move tracks)
+    std.sync.Channel.release(move presses)
+    let _ = Mutex.into_inner(move session)
+}
+
+priv fn Desk.next(d: Desk, lane: Lane) -> Job fails { std.sync.ChannelClosed } {
+    match lane {
+        .Account => d.account.recv()?
+        .Tracks => d.tracks.recv()?
+        .Presses => d.presses.recv()?
+    }
+}
+
+/// Whether the listener has moved on, or is gone.
+priv fn Desk.is_wanted_elsewhere(d: Desk, lane: Lane) -> bool {
+    match lane {
+        .Account => d.account.len() > 0 || d.account.is_closed()
+        .Tracks => d.tracks.len() > 0 || d.tracks.is_closed()
+        .Presses => d.presses.len() > 0 || d.presses.is_closed()
+    }
+}
+
+priv bundle Tools = {
+    app.Mail,
+    app.Vault,
+    app.Web,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Random,
+    std.sys.Stdio,
+}
+
+priv fn post(move news: core.state.News) needs { app.Mail } { app.Mail.post(.News(news)) }
+
+/// Does the jobs of one lane until the window shuts the desk.
+pub fn run(folders: Option<app.platform.Folders>, d: Desk, lane: Lane) needs { Tools } {
+    // Without a place for files we only remember less.
+    let shelf = app.shelf.Shelf.new(folders)
+    // Ends: when the window shuts the desk.
+    loop {
+        let job = d.next(lane) catch { std.sync.ChannelClosed => break }
+        let visit: Option<u64> = if job is .Tracks { visit, .. } { .Some(visit) } else { .None }
+        try { work(d, shelf, job)? } catch { why => {
+            if visit is .Some(v) { post(.LoadFailed { visit: v }) }
+            post(.Trouble(why))
+        } }
+    }
+}
+
+priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
+    needs { Tools } fails { core.account.Trouble }
+{
+    match move job {
+        .FindAccount => find_account(d, shelf)
+        .SignIn { id } => sign_in(d, shelf, id)?
+        .StopSignIn => {}
+        .SignOut => {
+            d.session.with { mut s => s.forget() }
+            let lists_gone = shelf.clear()
+            let gone = app.Vault.clear() && lists_gone
+            post(.Account(.SignedOut))
+            if !gone { fail .NotForgotten }
+        }
+        .Library => load_library(d, shelf)?
+        .Tracks { visit, list } => load_tracks(d, shelf, visit, list)?
+        .PlayIn { context, track } => {
+            start(d, std.json.encode(PlayIn { context_uri: context, offset: At { uri: track } }))?
+        }
+        .PlayThese { uris } => start(d, std.json.encode(PlayThese { uris }))?
+    }
+}
+
+priv fn find_account(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
+    let .Some(id) = shelf.client_id() else {
+        post(.Account(.NeedsId))
+        return
+    }
+    let kept = app.Vault.load()
+    let known = kept.is_some()
+    d.session.with { mut s =>
+        s.id = .Some(id)
+        s.resume(kept ?? "")
+    }
+    post(.Account(if known { .SignedIn } else { .SignedOut }))
+}
+
+priv fn sign_in(d: Desk, shelf: app.shelf.Shelf, move id: Option<core.account.ClientId>)
+    needs { Tools } fails { core.account.Trouble }
+{
+    if id is .Some(new) {
+        shelf.keep_client_id(new)
+        d.session.with { mut s => s.id = .Some(new.clone()) }
+    }
+    let kept = try { browse(d)? } catch { why => {
+        post(.Account(.SignedOut))
+        fail why
+    } }
+    post(.Account(if kept.is_some() { .SignedIn } else { .SignedOut }))
+    if kept == .Some(false) { fail .NotSaved }
+}
+
+/// Sends the listener to Spotify's page and waits for them. Says whether the sign-in could be kept.
+/// `.None` when they stopped it.
+priv fn browse(d: Desk) -> Option<bool> needs { Tools } fails { core.account.Trouble } {
+    let .Some(id) = d.session.with({ mut s => s.id.clone() }) else { fail .UnknownApp }
+    let t = app.signin.Try.new() catch { std.os.Errno { .. } => fail .NoBrowser }
+    let door = app.signin.listen() catch { std.sys.IoError { .. } => fail .PortTaken }
+    defer std.sys.Net.close_quiet(move door)
+    post(.SignInPage { url: t.page(id) })
+    let .Some(code) = t.wait(door, { => d.is_wanted_elsewhere(.Account) })? else { return .None }
+    let kept: Result<bool, core.account.Trouble> = d.session.with { mut s =>
+        try s.redeem(code, t.verifier)
+    }
+    .Some(kept?)
+}
+
+priv const PLAYLISTS_PAGE: u64 = 50
+/// More than anyone can look through.
+priv const PLAYLISTS_MAX: u64 = 1_000
+
+priv fn liked() -> core.music.Collection {
+    core.music.Collection { uri: core.music.LIKED, title: "Liked Songs", by: "You" }
+}
+
+/// The saved lists at once, and then what Spotify has now.
+priv fn load_library(d: Desk, shelf: app.shelf.Shelf)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let saved = shelf.library()
+    if saved.len() > 0 { post(.Library { items: saved.clone() }) }
+    let items: Vec<core.music.Collection> = [liked()]
+    let (at, total): (u64, u64) = (0, 1)
+    // Ends: each round moves on, up to the total or the most we take.
+    while at < std.num.min(total, PLAYLISTS_MAX) {
+        let json = get(d, "/me/playlists?limit=$PLAYLISTS_PAGE&offset=$at")?
+        let page = core.catalog.playlists(json) catch { std.json.Bad { .. } => fail .Garbled }
+        // Spotify said that there is more, and sent nothing.
+        if page.sent == 0 { break }
+        at += page.sent
+        total = page.total
+        items.append_move(page.items)
+    }
+    if items == saved { return }
+    shelf.keep_library(items)
+    post(.Library { items })
+}
+
+/// How many pages one connection fetches before the window hears of them.
+priv const PAGES_AT_ONCE: u64 = 4
+/// The longest list we show.
+priv const TRACKS_MAX: u64 = 20_000
+
+priv fn tracks_page(json: str) -> core.catalog.Page<core.music.Track>
+    fails { core.account.Trouble }
+{
+    core.catalog.tracks(json) catch { std.json.Bad { .. } => fail .Garbled }
+}
+
+/// What a page of a list holds at most, and its address without the place where it starts.
+priv fn address(list: core.music.Collection) -> (u64, str) {
+    if list.uri == core.music.LIKED { return (50, "/me/tracks?limit=50") }
+    let id = list.uri.replace("spotify:playlist:", "")
+    (100, "/playlists/${app.signin.escaped(id)}/items?limit=100")
+}
+
+/// The saved songs at once. Spotify is asked only when they may have changed.
+priv fn load_tracks(d: Desk, shelf: app.shelf.Shelf, visit: u64, list: core.music.Collection)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let saved = shelf.tracks(list.uri)
+    if saved is .Some(have) {
+        post(.Tracks { visit, offset: 0, tracks: have.tracks.clone(), more: false })
+        if !list.version.is_empty() && list.version == have.version { return }
+    }
+    let (size, path) = address(list)
+    let first = tracks_page(get(d, "$path&offset=0")?)?
+    let total = std.num.min(first.total, TRACKS_MAX)
+    // New liked songs come first, so a list with the same start and length is the same.
+    if saved is .Some(have) && list.version.is_empty() && have.total == first.total {
+        if have.tracks.slice(0, std.num.min(first.items.len(), have.tracks.len())) == first.items {
+            return
+        }
+    }
+    let tracks = first.items
+    // Over a saved list, the new one comes in one piece, so that nothing jumps.
+    let in_parts = saved.is_none()
+    if in_parts {
+        post(.Tracks { visit, offset: 0, tracks: tracks.clone(), more: first.sent < total })
+    }
+    let at = if first.sent == 0 { total } else { size }
+    // Ends: each round moves on by at least one page.
+    while at < total {
+        if d.is_wanted_elsewhere(.Tracks) { return }
+        let asks: Vec<app.Request> = []
+        for _ in 0..PAGES_AT_ONCE {
+            if at >= total { break }
+            asks.push(app.Request { url: "${app.session.API}$path&offset=$at" })
+            at += size
+        }
+        let part: Vec<core.music.Track> = []
+        for json in app.session.call(d.session, asks)? {
+            part.append_move(move tracks_page(json)?.items)
+        }
+        let offset = tracks.len()
+        tracks.append_cloned(part)
+        if in_parts { post(.Tracks { visit, offset, tracks: part, more: at < total }) }
+    }
+    shelf.keep_tracks(list.uri, app.shelf.Songs {
+        version: list.version.clone(), total: first.total, tracks: tracks.clone(),
+    })
+    if !in_parts { post(.Tracks { visit, offset: 0, tracks, more: false }) }
+}
+
+priv fn get(d: Desk, path: str) -> str needs { Tools } fails { core.account.Trouble } {
+    let got = app.session.call(d.session, [app.Request { url: "${app.session.API}$path" }])?
+    got[0].clone()
+}
+
+@derive(std.Json) priv struct At { uri: str }
+@derive(std.Json) priv struct PlayIn { context_uri: str, offset: At }
+@derive(std.Json) priv struct PlayThese { uris: Vec<str> }
+
+/// Starts songs on our own player, wherever the last one played.
+priv fn start(d: Desk, body: str) needs { Tools } fails { core.account.Trouble } {
+    let known = d.session.with { mut s => s.player.clone() }
+    if !known.is_empty() {
+        match try start_on(d, known, body) {
+            .Ok(_) => return
+            // It may have got a new number since.
+            .Err(.NoPlayer | .Refused { .. }) => {}
+            .Err(why) => fail why
+        }
+    }
+    let .Some(player) = core.catalog.device(get(d, "/me/player/devices")?, app.link.NAME) else {
+        fail .NoPlayer
+    }
+    start_on(d, player, body)?
+    d.session.with { mut s => s.player = player.clone() }
+}
+
+priv fn start_on(d: Desk, player: str, body: str)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let url = "${app.session.API}/me/player/play?device_id=${app.signin.escaped(player)}"
+    let _ = app.session.call(d.session, [app.Request { url, method: .Put, body: body.clone() }])?
+}

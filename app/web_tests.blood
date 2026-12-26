@@ -1,0 +1,20 @@
+namespace app
+
+test "the token goes into one line, whatever is in it" {
+    let text = config([Request {
+        url: "https://a/b?c=\"d\"",
+        method: .Put,
+        token: "t\"\nurl = \"evil",
+        body: "{\"a\":\"\\n\"}",
+    }])
+    assert text.split("\nurl = ").len() == 2
+    assert text.contains(r#"url = "https://a/b?c=\"d\"""#)
+    assert text.contains(r#"data = "{\"a\":\"\\n\"}""#)
+}
+
+test "answers are taken apart in order, and a missing one is no answer" {
+    let got = read_answers("{\"a\":\n1}\u{1e}200 \n\u{1e}204 \nslow\u{1e}429 7\n", 4)
+    let short = [(a.status, a.wait_s, a.body.clone()) for a in got]
+    assert short == [(200, 0, "{\"a\":\n1}"), (204, 0, ""), (429, 7, "slow"), (0, 0, "")]
+    assert read_answers("", 1)[0].status == 0
+}

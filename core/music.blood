@@ -1,7 +1,19 @@
 /// What music is made of here. Plain values: no network, no window.
 namespace core.music
 
-@derive(Eq, Show, std.Draw)
+/// The address of the liked songs. They are no playlist, and nothing else has this address.
+pub const LIKED: str = "spotify:collection:tracks"
+
+/// How large a cover is kept: for a row, or for the head of a page.
+@derive(Copy, Eq, Hash, Show, std.Draw) pub enum Size { Small, Large }
+
+/// Enough for a sharp picture at twice the points it is drawn at.
+pub fn Size.pixels(size: Size) -> u64 { match size { .Small => 108, .Large => 400 } }
+
+/// One cover in one size.
+@derive(Eq, Hash, Show, std.Draw) pub struct Art { pub url: str, pub size: Size = .Small }
+
+@derive(Eq, Show, std.Draw, std.Json)
 pub struct Track {
     pub uri: str
     pub title: str = ""
@@ -13,12 +25,16 @@ pub struct Track {
 }
 
 /// Anything that opens into tracks: a playlist, an album or the liked songs.
-@derive(Eq, Show, std.Draw)
+@derive(Eq, Show, std.Draw, std.Json)
 pub struct Collection {
     pub uri: str
     pub title: str = ""
     pub by: str = ""
+    /// Addresses of the cover for a row, and for the head of the page.
     pub art: str = ""
+    pub poster: str = ""
+    /// Changes with every change to the songs. Empty when Spotify does not say.
+    pub version: str = ""
 }
 
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

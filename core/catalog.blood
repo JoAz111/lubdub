@@ -1,0 +1,131 @@
+/// What Spotify's Web API answers, turned into our own values. Everything in it may be missing:
+/// Spotify sends `null` for songs that are gone, whole lists included. Adapted from Systol (see
+/// NOTICE.md).
+namespace core.catalog
+
+/// One page of a list. `sent` counts what Spotify sent, with what we had to leave out.
+@derive(Eq, Show)
+pub struct Page<T> { pub items: Vec<T>, pub sent: u64 = 0, pub total: u64 = 0 }
+
+@derive(std.Json) priv struct WireImage { url: Option<str>, width: Option<u64> }
+@derive(std.Json) priv struct WireName { name: Option<str>, display_name: Option<str> }
+
+@derive(std.Json)
+priv struct WireList {
+    uri: Option<str>
+    name: Option<str>
+    images: Option<Vec<WireImage>>
+    owner: Option<WireName>
+    snapshot_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct WireTrack {
+    uri: Option<str>
+    name: Option<str>
+    duration_ms: Option<u64>
+    artists: Option<Vec<WireName>>
+    album: Option<WireList>
+    /// Episodes have a show and their own images where songs have an album.
+    show: Option<WireList>
+    images: Option<Vec<WireImage>>
+}
+
+/// A playlist calls it `item`, the liked songs call it `track`.
+@derive(std.Json) priv struct WireRow { item: Option<WireTrack>, track: Option<WireTrack> }
+@derive(std.Json) priv struct WireRows { items: Option<Vec<Option<WireRow>>>, total: Option<u64> }
+@derive(std.Json) priv struct WireLists { items: Option<Vec<Option<WireList>>>, total: Option<u64> }
+@derive(std.Json) priv struct WireDevice { id: Option<str>, name: Option<str> }
+@derive(std.Json) priv struct WireDevices { devices: Option<Vec<WireDevice>> }
+@derive(std.Json) priv struct WireWhy { reason: Option<str> }
+@derive(std.Json) priv struct WireError { error: Option<WireWhy> }
+
+/// The narrowest image at least `want` wide, or else the widest.
+priv fn pick(images: Option<Vec<WireImage>>, want: u64) -> str {
+    let (best, best_w): (str, u64) = ("", 0)
+    for image in images ?? [] {
+        let .Some(url) = image.url else { continue }
+        // A picture that the listener uploaded comes without a width, and is large.
+        let w = image.width ?? want
+        let better = if best_w < want { w > best_w } else { w >= want && w < best_w }
+        if best.is_empty() || better {
+            best = url.clone()
+            best_w = w
+        }
+    }
+    best
+}
+
+priv fn names(artists: Option<Vec<WireName>>) -> str {
+    let out: Vec<str> = []
+    for a in artists ?? [] { if a.name is .Some(n) { out.push(n.clone()) } }
+    std.text.join(out, ", ")
+}
+
+/// `.None` for a song that Spotify no longer has.
+priv fn track_of(w: WireTrack) -> Option<core.music.Track> {
+    let uri = w.uri.clone()?
+    let home = if w.album.is_some() { w.album.clone() } else { w.show.clone() }
+    let own = pick(w.images, core.music.Size.Small.pixels())
+    let (album, art) = match home {
+        .Some(h) => (h.name.clone() ?? "", pick(h.images, core.music.Size.Small.pixels()))
+        .None => ("", "")
+    }
+    .Some(core.music.Track {
+        uri,
+        title: w.name.clone() ?? "Untitled",
+        artist: names(w.artists),
+        album,
+        art: if art.is_empty() { own } else { art },
+        duration_ms: w.duration_ms ?? 0,
+    })
+}
+
+/// A page of a playlist or of the liked songs.
+pub fn tracks(json: str) -> Page<core.music.Track> fails { std.json.Bad } {
+    let wire = std.json.decode<WireRows>(json)?
+    let rows = wire.items ?? []
+    let items: Vec<core.music.Track> = []
+    for row in rows {
+        let .Some(r) = row else { continue }
+        let song = if r.item.is_some() { r.item.clone() } else { r.track.clone() }
+        let .Some(w) = song else { continue }
+        if track_of(w) is .Some(t) { items.push(t) }
+    }
+    Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
+}
+
+/// A page of the listener's playlists.
+pub fn playlists(json: str) -> Page<core.music.Collection> fails { std.json.Bad } {
+    let wire = std.json.decode<WireLists>(json)?
+    let rows = wire.items ?? []
+    let items: Vec<core.music.Collection> = []
+    for row in rows {
+        let .Some(w) = row else { continue }
+        let .Some(uri) = w.uri.clone() else { continue }
+        items.push(core.music.Collection {
+            uri,
+            title: w.name.clone() ?? "Untitled",
+            by: if w.owner is .Some(o) { o.display_name.clone() ?? "" } else { "" },
+            art: pick(w.images, core.music.Size.Small.pixels()),
+            poster: pick(w.images, core.music.Size.Large.pixels()),
+            version: w.snapshot_id.clone() ?? "",
+        })
+    }
+    Page { items, sent: rows.len(), total: wire.total ?? rows.len() }
+}
+
+/// The number that the Web API gives to the device called `name`.
+pub fn device(json: str, name: str) -> Option<str> {
+    let wire = std.json.decode<WireDevices>(json) catch { std.json.Bad { .. } => return .None }
+    for d in wire.devices ?? [] {
+        if (d.name.clone() ?? "") == name && d.id.is_some() { return d.id.clone() }
+    }
+    .None
+}
+
+/// The short reason inside an error, or empty.
+pub fn reason(json: str) -> str {
+    let wire = std.json.decode<WireError>(json) catch { std.json.Bad { .. } => return "" }
+    if wire.error is .Some(why) { why.reason.clone() ?? "" } else { "" }
+}

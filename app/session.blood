@@ -1,0 +1,152 @@
+/// The sign-in while Lubdub runs: the tokens, their renewal, and requests in their name.
+namespace app.session
+
+pub const API: str = "https://api.spotify.com/v1"
+priv const TOKEN: str = "https://accounts.spotify.com/api/token"
+/// A token that is about to run out is renewed before it does.
+priv const EARLY_MS: u64 = 60_000
+/// A break up to this long we sit out. For a longer one the listener is told.
+priv const WAIT_MAX_S: u64 = 5
+priv const TRIES_MAX: u64 = 3
+
+/// Threads share one behind a lock. It is held while a token is renewed, so that the others wait
+/// for the new one: Spotify takes each refresh token only once.
+pub struct Session {
+    pub id: Option<core.account.ClientId> = .None
+    priv access: str = ""
+    priv refresh: str = ""
+    priv expires_ms: u64 = 0
+    /// Nothing is asked before this. Spotify wants a break.
+    priv rest_ms: u64 = 0
+    /// What the Web API calls our player.
+    pub player: str = ""
+}
+
+@derive(std.Json)
+priv struct WireToken { access_token: str, expires_in: u64, refresh_token: Option<str> }
+@derive(std.Json) priv struct WireRefusal { error: Option<str> }
+
+/// The time of day. The time since the start stands still while the computer sleeps.
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+
+pub fn Session.new() -> Session { Session {} }
+
+pub fn Session.resume(mut s: Session, move refresh: str) { s.refresh = refresh }
+
+/// Forgets who was signed in. Their app stays, for the next time.
+pub fn Session.forget(mut s: Session) { s = Session { id: s.id.clone() } }
+
+/// Asks for tokens. Says whether the new sign-in could be kept.
+priv fn Session.fetch(mut s: Session, about: str) -> bool
+    needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
+{
+    let answer = app.Web.ask([app.Request { url: TOKEN, method: .Post, body: about.clone() }])
+    let got = answer[0]
+    if got.status != 200 {
+        let wire = std.json.decode<WireRefusal>(got.body) ?? WireRefusal { error: .None }
+        match wire.error ?? "" {
+            // Only this one ends the sign-in. Everything else may pass.
+            "invalid_grant" => {
+                s.forget()
+                app.Vault.clear()
+                fail .Expired
+            }
+            "invalid_client" => fail .UnknownApp
+            _ => fail trouble(got)
+        }
+    }
+    let token = std.json.decode<WireToken>(got.body) catch { std.json.Bad { .. } => fail .Garbled }
+    s.access = token.access_token
+    s.expires_ms = now_ms() + token.expires_in * 1_000
+    // Without a new one, the old one stays valid.
+    let .Some(fresh) = token.refresh_token else { return true }
+    s.refresh = fresh.clone()
+    app.Vault.save(fresh)
+}
+
+/// Turns what the browser brought into a sign-in. Says whether it could be kept.
+pub fn Session.redeem(mut s: Session, code: str, verifier: str) -> bool
+    needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
+{
+    let .Some(id) = s.id else { fail .UnknownApp }
+    s.fetch(app.signin.fields([
+        ("grant_type", "authorization_code"),
+        ("code", code.clone()),
+        ("redirect_uri", core.account.RETURN_TO),
+        ("client_id", id.text()),
+        ("code_verifier", verifier.clone()),
+    ]))?
+}
+
+/// The access token. `refused` is one that Spotify just turned down.
+priv fn Session.token(mut s: Session, refused: str) -> str
+    needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
+{
+    let now = now_ms()
+    if now < s.rest_ms { fail .Busy { minutes: (s.rest_ms - now + 59_999) / 60_000 } }
+    if !s.access.is_empty() && s.access != refused && now + EARLY_MS < s.expires_ms {
+        return s.access.clone()
+    }
+    let .Some(id) = s.id else { fail .Expired }
+    if s.refresh.is_empty() { fail .Expired }
+    // Not kept is no reason to stop now.
+    let _ = s.fetch(app.signin.fields([
+        ("grant_type", "refresh_token"),
+        ("refresh_token", s.refresh.clone()),
+        ("client_id", id.text()),
+    ]))?
+    s.access.clone()
+}
+
+/// What an answer other than success means.
+priv fn trouble(a: app.Answer) -> core.account.Trouble {
+    match (a.status, core.catalog.reason(a.body)) {
+        (0, _) => .Offline
+        (429, _) => .Busy { minutes: std.num.max((a.wait_s + 59) / 60, 1) }
+        (404, "NO_ACTIVE_DEVICE") => .NoPlayer
+        (403, "PREMIUM_REQUIRED") => .Premium
+        (status, _) => .Refused { status }
+    }
+}
+
+/// Sends `requests` in the listener's name. All have to succeed.
+pub fn call(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str>
+    needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
+{
+    let refused = ""
+    let last = core.account.Trouble.Offline
+    for _ in 0..TRIES_MAX {
+        let token = session.with({ mut s => try s.token(refused) })?
+        for r in mut requests { r.token = token.clone() }
+        let answers = app.Web.ask(requests)
+        let bad: Option<u64> = .None
+        for i in 0..answers.len() {
+            if answers[i].status < 200 || answers[i].status > 299 {
+                bad = .Some(i)
+                break
+            }
+        }
+        let .Some(at) = bad else { return [a.body.clone() for a in answers] }
+        let wrong = answers[at]
+        last = trouble(wrong)
+        match wrong.status {
+            401 => {
+                refused = token
+                last = .Expired
+            }
+            429 => {
+                // A used-up quota does not come back within seconds.
+                let used_up = core.catalog.reason(wrong.body) == "QUOTA_EXCEEDED"
+                let wait_s = std.num.max(wrong.wait_s, 1)
+                if used_up || wait_s > WAIT_MAX_S {
+                    let until = now_ms() + wait_s * 1_000
+                    session.with { mut s => s.rest_ms = std.num.max(s.rest_ms, until) }
+                    fail last
+                }
+                std.sys.Clock.sleep(std.time.seconds(wait_s.to_i64()))
+            }
+            _ => fail last
+        }
+    }
+    fail last
+}

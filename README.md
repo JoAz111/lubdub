@@ -7,8 +7,7 @@ A fast, good-looking native Spotify player, written in
 the window and the controls.
 
 **Status:** early. Lubdub gets Soloist from Spotify, starts it, and shows and controls what it
-plays. Playback with a real account has not been tried yet, and your playlists are not in it. It is
-meant for Mac, Linux and Windows, and so far has only run on a Mac. See
+plays. Your playlists and liked songs are in it. Search and media keys are not. It is meant for Mac, Linux and Windows, and so far has only run on a Mac. See
 [the architecture](docs/architecture.md) for the plan.
 
 ## Run it
@@ -39,7 +38,8 @@ The second command runs every check. The rules are in [CONTRIBUTING.md](CONTRIBU
 
 - Spotify Premium
 - Your own [Soloist key](https://developer.spotify.com/dashboard/soloist)
-- Later, for your playlists, your own Spotify developer app
+- For your playlists, your own free [Spotify app](https://developer.spotify.com/dashboard).
+  Lubdub shows how to make one.
 - `curl` and `tar`, which macOS, Windows and most Linux systems have
 
 Lubdub downloads Soloist from Spotify on your computer. It must not be added to this repository.

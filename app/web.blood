@@ -1,0 +1,90 @@
+/// Requests to Spotify's servers, through the system's own `curl`. Blood's own encryption is not
+/// audited yet.
+namespace app
+
+@derive(Copy, Eq, Show) pub enum Method { Get, Put, Post }
+
+/// It has no [[std.Show]], because it holds the token.
+@derive(Eq)
+pub struct Request {
+    pub url: str
+    pub method: Method = .Get
+    /// The access token, or empty.
+    pub token: str = ""
+    /// JSON, or the fields of a form when there is no token.
+    pub body: str = ""
+}
+
+@derive(Eq)
+pub struct Answer {
+    /// 0 when no answer came.
+    pub status: u64 = 0
+    pub body: str = ""
+    /// How long Spotify wants to be left alone.
+    pub wait_s: u64 = 0
+}
+
+pub shareable service Web {
+    /// One answer for each request, in the same order. All use one connection.
+    fn ask(requests: Vec<Request>) -> Vec<Answer>
+}
+
+pub layer Web.Curl: Web needs { std.sys.Process } {
+    fn ask(requests: Vec<Request>) -> Vec<Answer> {
+        // `--disable` leaves out the listener's own settings for `curl`.
+        let c = app.platform.command("curl", ["--disable", "--config", "-"])
+        let out = app.platform.tell(c, config(requests))
+        read_answers(if out is .Some(o) { o.stdout.clone() } else { "" }, requests.len())
+    }
+}
+
+priv const PATIENCE_S: u64 = 15
+/// Comes after each body. JSON never holds this byte as it is.
+priv const MARK: str = "\u{1e}"
+
+/// `text` between the quotes of a `curl` setting.
+priv fn quoted(text: str) -> str {
+    let plain = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"${plain.replace("\n", "\\n").replace("\r", "\\r")}\""
+}
+
+/// `curl` reads this from standard input, so that no other program sees the token.
+pub fn config(requests: Vec<Request>) -> str {
+    let out = ""
+    for r in requests {
+        if !out.is_empty() { out.push("next\n") }
+        out.push("silent\ncompressed\ngloboff\nproto = \"=https\"\nmax-time = $PATIENCE_S\n")
+        out.push("url = ${quoted(r.url)}\n")
+        if !r.token.is_empty() {
+            out.push("header = ${quoted("Authorization: Bearer ${r.token}")}\n")
+            out.push("header = \"Content-Type: application/json\"\n")
+        }
+        match r.method {
+            .Get => {}
+            .Put => out.push("request = \"PUT\"\ndata = ${quoted(r.body)}\n")
+            .Post => out.push("request = \"POST\"\ndata = ${quoted(r.body)}\n")
+        }
+        out.push("write-out = \"$MARK%{http_code} %header{retry-after}\\n\"\n")
+    }
+    out
+}
+
+/// Takes apart what `curl` printed for `count` requests. One without an answer has status 0.
+pub fn read_answers(text: str, count: u64) -> Vec<Answer> {
+    let parts = text.split(MARK)
+    let body = parts[0].clone()
+    let out: Vec<Answer> = []
+    for i in 1..parts.len() {
+        // The end of one answer, and then the body of the next.
+        let lines = std.text.splitn(parts[i], "\n", 2)
+        let numbers = lines[0].split(" ")
+        out.push(Answer {
+            status: std.num.parse_u64(numbers[0]) ?? 0,
+            wait_s: if numbers.len() > 1 { std.num.parse_u64(numbers[1].trim()) ?? 0 } else { 0 },
+            body: std.mem.replace(mut body, if lines.len() > 1 { lines[1].clone() } else { "" }),
+        })
+    }
+    for _ in out.len()..count { out.push(Answer {}) }
+    out.truncate(count)
+    out
+}

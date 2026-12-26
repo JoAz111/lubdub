@@ -1,0 +1,82 @@
+/// The listener's Spotify account, as far as the library needs it.
+namespace core.account
+
+pub const APPS_PAGE: str = "https://developer.spotify.com/dashboard"
+/// Where Spotify sends the browser back to. The listener enters this in their Spotify app, so it
+/// may never change.
+pub const PORT: u16 = 43_117
+pub const RETURN_TO: str = "http://127.0.0.1:43117/callback"
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Account {
+    /// Not looked up yet.
+    Unknown
+    /// Spotify wants every listener to bring an app of their own. We do not know theirs.
+    NeedsId
+    SignedOut
+    /// Spotify's page is open in the browser.
+    Browser
+    SignedIn
+}
+
+/// Why something with the account or the library did not work.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Trouble {
+    Offline
+    /// Spotify wants a break.
+    Busy { minutes: u64 }
+    /// The sign-in is no longer valid.
+    Expired
+    Denied
+    TimedOut
+    /// Another program listens where the browser comes back.
+    PortTaken
+    UnknownApp
+    NoBrowser
+    NotSaved
+    NotForgotten
+    Premium
+    /// Spotify does not list our player.
+    NoPlayer
+    Refused { status: u64 }
+    Garbled
+}
+
+/// What happened, and what to do about it.
+pub fn Trouble.advice(t: Trouble) -> str {
+    match t {
+        .Offline => "Spotify did not answer. Check your connection."
+        .Busy { minutes } => "Spotify asks us to wait. Try again in $minutes min."
+        .Expired => "Spotify ended the sign-in. Sign in again."
+        .Denied => "The sign-in was cancelled in the browser."
+        .TimedOut => "Nobody came back from the browser. Try again."
+        .PortTaken => "Another program is using port $PORT. Close it and try again."
+        .UnknownApp => "Spotify does not know this client ID. Check it."
+        .NoBrowser => "Your browser did not open."
+        .NotSaved => "The sign-in could not be saved. You will have to sign in again next time."
+        .NotForgotten => "Part of your account is still on this computer. Sign out once more."
+        .Premium => "Spotify plays single songs only with Premium."
+        .NoPlayer => "Spotify does not see the player yet. Try again in a moment."
+        .Refused { status } => "Spotify said no (error $status)."
+        .Garbled => "Spotify sent something unreadable."
+    }
+}
+
+/// The name of the listener's Spotify app: 32 hexadecimal digits. It is no secret.
+@derive(Eq, Show)
+pub struct ClientId { priv text: str }
+
+priv const ID_LEN: u64 = 32
+
+/// Reads what the listener pasted. `.None` when it cannot be one.
+pub fn ClientId.read(pasted: str) -> Option<ClientId> {
+    let text = pasted.trim()
+    if text.len() != ID_LEN { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return .None }
+    }
+    .Some(ClientId { text })
+}
+
+pub fn ClientId.text(id: ClientId) -> str { id.text.clone() }

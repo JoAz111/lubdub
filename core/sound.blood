@@ -1,6 +1,8 @@
 /// What stands between the listener and sound on this computer.
 namespace core.sound
 
+pub const KEY_PAGE: str = "https://developer.spotify.com/dashboard/soloist"
+
 @derive(Copy, Eq, Show, std.Draw)
 pub enum Sound {
     Starting

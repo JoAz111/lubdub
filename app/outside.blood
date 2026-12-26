@@ -7,7 +7,7 @@ namespace app
 pub enum Parcel {
     News(core.state.News)
     /// A cover, four bytes for each pixel.
-    Picture { url: str, w: u32, h: u32, pixels: Vec<u8> }
+    Picture { art: core.music.Art, w: u32, h: u32, pixels: Vec<u8> }
 }
 
 pub service Outside {
@@ -37,24 +37,32 @@ pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
 
 pub layer Outside.Live(
     link: app.link.Desk,
-    wanted: std.sync.Channel<str>,
+    library: app.library.Desk,
+    wanted: std.sync.Channel<core.music.Art>,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
-): Outside needs { Mail, std.sys.Net, std.sys.Stdio, ui.desktop.Host } {
+): Outside needs { Mail, std.sys.Net, ui.desktop.Host } {
     fn ask(move effect: core.state.Effect, _now_ms: u64) {
         match move effect {
             .Soloist(command) => link.tell(.Say { command })
-            // Until there is a sign-in, only the song itself can be started, without its list.
-            .PlayIn { track, .. } => link.tell(.Say { command: .Play { uri: track } })
+            .PlayIn { context, track } => library.tell(.PlayIn { context, track })
+            .PlayThese { uris } => library.tell(.PlayThese { uris })
+            .FindAccount => library.tell(.FindAccount)
+            .SignIn { id } => library.tell(.SignIn { id })
+            .StopSignIn => library.tell(.StopSignIn)
+            .SignOut => library.tell(.SignOut)
+            .LoadLibrary => library.tell(.Library)
+            .LoadTracks { visit, list } => library.tell(.Tracks { visit, list })
             .StartSound => link.tell(.Start)
             .SaveKey { key } => link.tell(.SaveKey { key })
-            .OpenKeyPage => ui.desktop.open_url(app.link.KEY_PAGE) catch {
-                _ => std.sys.Stdio.eprintln("lubdub: open ${app.link.KEY_PAGE} in your browser")
+            // The address is not printed: one for a sign-in is nobody else's business.
+            .OpenPage { url } => if (try ui.desktop.open_url(url)).is_err() {
+                Mail.post(.News(.Trouble(.NoBrowser)))
             }
-            // A full list loses a cover, which then stays empty. It never holds up the window.
-            .LoadCover { url } => { let _ = wanted.try_send(url) }
-            .LoadLibrary => Mail.post(.News(.Library { items: [] }))
-            .LoadTracks { visit, .. } => Mail.post(.News(.LoadFailed { visit }))
+            // The state asks for fewer at once than there is room.
+            .LoadCover { art } => if wanted.try_send(art.clone()).is_err() {
+                Mail.post(.News(.NoCover { art }))
+            }
         }
     }
     fn collect(_now_ms: u64) -> Vec<Parcel> {

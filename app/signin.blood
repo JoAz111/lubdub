@@ -1,0 +1,173 @@
+/// The sign-in with Spotify: OAuth 2.0 with PKCE, so there is no secret of ours. The browser comes
+/// back to a listener on this computer that is open only meanwhile. Adapted from Systol (see
+/// NOTICE.md).
+namespace app.signin
+
+priv const AUTHORIZE: str = "https://accounts.spotify.com/authorize"
+/// What we may do: read the lists, and start a song on our own player.
+priv const SCOPES: [str; 5] = [
+    "playlist-read-private",
+    "playlist-read-collaborative",
+    "user-library-read",
+    "user-read-playback-state",
+    "user-modify-playback-state",
+]
+
+/// One try. `verifier` proves later that the one who asked is the one who came back.
+pub struct Try { pub verifier: str, priv state: str }
+
+pub fn Try.new() -> Try needs { std.sys.Random } fails { std.os.Errno } {
+    Try {
+        verifier: std.enc.base64_str(std.sys.Random.bytes(48)?, .UrlNoPad),
+        state: std.enc.base64_str(std.sys.Random.bytes(24)?, .UrlNoPad),
+    }
+}
+
+/// `text` as one part of an address.
+pub fn escaped(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+/// `a=1&b=2`, for an address or a form.
+pub fn fields(all: [(str, str)]) -> str {
+    let out = ""
+    for (key, value) in all {
+        if !out.is_empty() { out.push("&") }
+        std.url.encode_component(mut out, key)
+        out.push("=")
+        std.url.encode_component(mut out, value)
+    }
+    out
+}
+
+priv fn challenge(verifier: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+}
+
+/// The page where the listener says yes.
+pub fn Try.page(t: Try, id: core.account.ClientId) -> str {
+    let query = fields([
+        ("client_id", id.text()),
+        ("response_type", "code"),
+        ("redirect_uri", core.account.RETURN_TO),
+        ("scope", std.text.join([s.clone() for s in SCOPES], " ")),
+        ("state", t.state.clone()),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", challenge(t.verifier)),
+    ])
+    "$AUTHORIZE?$query"
+}
+
+@derive(Eq, Show)
+priv enum Visit {
+    Code { code: str }
+    Denied
+    /// Not from Spotify: another path, or a `state` that is not ours.
+    Stranger
+}
+
+priv fn value(query: str, name: str) -> str {
+    (try std.url.query_param(query, name)).ok() ?? ""
+}
+
+priv fn read_visit(head: str, state: str) -> Visit {
+    let words = head.split("\r\n")[0].split(" ")
+    if words.len() != 3 || words[0] != "GET" { return .Stranger }
+    let halves = std.text.splitn(words[1], "?", 2)
+    if halves.len() != 2 || halves[0] != "/callback" { return .Stranger }
+    let query = halves[1]
+    if !std.crypto.ct_eq(value(query, "state"), state) { return .Stranger }
+    if !value(query, "error").is_empty() { return .Denied }
+    let code = value(query, "code")
+    if code.is_empty() { .Stranger } else { .Code { code } }
+}
+
+/// A connection whose request has not all arrived.
+priv linear struct Caller { fd: std.os.Fd, got: std.bytes.Bytes, until_ns: u64 }
+
+priv const HEAD_MAX: u64 = 8_192
+priv const CALLERS_MAX: u64 = 16
+priv const CALLER_NS: u64 = 2_000_000_000
+priv const LOOK_MS: i64 = 40
+/// Five minutes.
+priv const LOOKS_MAX: u64 = 7_500
+
+/// Whether `c` has said all that we will wait for.
+priv fn Caller.is_done(mut c: Caller) -> bool needs { std.sys.Clock, std.sys.Net } {
+    let late = std.sys.Clock.now() >= c.until_ns
+    let n = std.sys.Net.recv_upto(c.fd, mut c.got, HEAD_MAX - c.got.len()) catch {
+        std.sys.IoError { kind, .. } => return late || !(kind is .WouldBlock)
+    }
+    late || n == 0 || (c.got.to_str() ?? "").contains("\r\n\r\n")
+}
+
+priv const PAGE: str = r#"<!doctype html><meta charset=utf-8><title>Lubdub</title>
+<meta name=color-scheme content="light dark">
+<body style="font:20px system-ui;display:grid;place-items:center;height:90vh"><p>"#
+
+/// Says `words` to the browser, and hangs up.
+priv fn Caller.answer(move c: Caller, status: str, words: str) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    let page = "$PAGE$words"
+    defer std.sys.Net.close_quiet(move fd)
+    let kind = "Content-Type: text/html\r\nContent-Length: ${page.len()}\r\nConnection: close"
+    // The browser may be gone already. The sign-in does not depend on this page.
+    std.sys.Net.send(fd, "HTTP/1.1 $status\r\n$kind\r\n\r\n$page") catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+/// Opens the door that the browser comes back to.
+pub fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let at = std.sys.SocketAddr.localhost(core.account.PORT)
+    let fd = std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 8 })?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+/// Waits for the browser. `.None` when `stop` said so.
+pub fn Try.wait(t: Try, door: std.os.Fd, stop: () -> bool) -> Option<str>
+    needs { std.sys.Clock, std.sys.Net } fails { core.account.Trouble }
+{
+    // A browser opens connections ahead of time and says nothing on them. They wait side by side,
+    // so that a silent one never holds up the one with the answer.
+    let callers = Vec.new_linear<Caller>()
+    let end: Option<Visit> = .None
+    let stopped = false
+    for _ in 0..LOOKS_MAX {
+        stopped = stop()
+        if stopped { break }
+        // Ends: when nobody knocks, or enough are here.
+        while callers.len_linear() < CALLERS_MAX {
+            let fd = std.sys.Net.accept_nonblocking(door) catch { std.sys.IoError { .. } => break }
+            let until_ns = std.sys.Clock.now() + CALLER_NS
+            callers.push_linear(Caller { fd, got: std.bytes.Bytes.new(), until_ns })
+        }
+        Vec.drain_with(std.mem.replace(mut callers, Vec.new_linear<Caller>())) { move c =>
+            if end.is_some() || !c.is_done() { callers.push_linear(move c) } else {
+                match read_visit(c.got.to_str() ?? "", t.state) {
+                    .Stranger => c.answer("404 Not Found", "Nothing here.")
+                    .Denied => {
+                        c.answer("200 OK", "Cancelled. You can close this tab.")
+                        end = .Some(.Denied)
+                    }
+                    .Code { code } => {
+                        c.answer("200 OK", "Done. You can close this tab and go back to Lubdub.")
+                        end = .Some(.Code { code })
+                    }
+                }
+            }
+        }
+        if end.is_some() { break }
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+    }
+    Vec.drain_with(move callers) { move c => c.answer("404 Not Found", "") }
+    match end {
+        .Some(.Code { code }) => .Some(code)
+        .Some(_) => fail core.account.Trouble.Denied
+        .None => if stopped { .None } else { fail core.account.Trouble.TimedOut }
+    }
+}

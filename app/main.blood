@@ -63,17 +63,21 @@ priv fn work(
     mut s: core.state.State,
     mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
 ) -> bool needs { app.Outside, ui.WindowHost } {
+    core.state.look(mut s, app.view.in_sight(s))
+    for image in std.mem.take(mut s.covers.retired) {
+        let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(ui.ImageId { raw: image }) }
+    }
     for effect in move std.mem.take(mut s.outbox) { app.Outside.ask(effect, s.now_ms) }
     let changed = false
     for parcel in move app.Outside.collect(s.now_ms) {
         match move parcel {
             .News(news) => core.state.receive(mut s, news)
-            .Picture { url, w, h, pixels } => {
+            .Picture { art, w, h, pixels } => {
                 let id = ui.ImageId.none()
                 let _ = r.with_window(ui.app.MAIN) { mut window =>
                     id = window.upload_image(pixels, w.to_u64(), h.to_u64())
                 }
-                s.hang(url, core.state.Cover { image: id.raw, tint: app.look.tint(pixels) })
+                s.covers.hang(art, id.raw, app.look.tint(pixels))
             }
         }
         changed = true
@@ -140,17 +144,19 @@ priv bundle Computer = {
 /// How many covers may wait to be fetched.
 priv const COVERS_MAX: u64 = 1_024
 
-/// Joins the window to Spotify: one thread for Soloist, and three for covers.
+/// Joins the window to Spotify.
 priv fn live(o: Options) -> u8 needs { Computer } fails { std.sys.IoError } {
     let bell = app.bell.Bell.open()?
     defer bell.close()
     let desk = app.link.Desk.open()?
     defer desk.release()
-    let wanted = std.sync.Channel.new<str>(COVERS_MAX)
+    let library = app.library.Desk.open()
+    defer library.release()
+    let wanted = std.sync.Channel.new<core.music.Art>(COVERS_MAX)
     defer std.sync.Channel.release(move wanted)
     let box = std.sync.Channel.new<app.Parcel>(app.MAIL_MAX)
     defer std.sync.Channel.release(move box)
-    together(o, app.platform.folders(), desk, wanted, box, bell)
+    together(o, app.platform.folders(), desk, library, wanted, box, bell)
 }
 
 /// Runs the window beside the threads that serve it, and ends them when it closes.
@@ -158,25 +164,35 @@ priv fn together(
     o: Options,
     folders: Option<app.platform.Folders>,
     desk: app.link.Desk,
-    wanted: std.sync.Channel<str>,
+    library: app.library.Desk,
+    wanted: std.sync.Channel<core.music.Art>,
     box: std.sync.Channel<app.Parcel>,
     bell: app.bell.Bell,
 ) -> u8 needs { Computer } {
-    provide { app.Mail.Window(box, bell) } {
+    provide { app.Mail.Window(box, bell), app.Vault.System, app.Web.Curl } {
         scope {
             let sound = fork { app.link.run(folders, desk) }
+            let account = fork { app.library.run(folders, library, .Account) }
+            let tracks = fork { app.library.run(folders, library, .Tracks) }
+            let presses = fork { app.library.run(folders, library, .Presses) }
             let one = fork { app.covers.run(wanted) }
             let two = fork { app.covers.run(wanted) }
             let three = fork { app.covers.run(wanted) }
-            let code = provide { app.Outside.Live(desk, wanted, box, bell) } { play(o) }
+            let four = fork { app.covers.run(wanted) }
+            let code = provide { app.Outside.Live(desk, library, wanted, box, bell) } { play(o) }
             // Closed first, so that nobody waits for a window that is gone.
             box.close()
             wanted.close()
             desk.shut()
+            library.shut()
             sound.join_ok()
+            account.join_ok()
+            tracks.join_ok()
+            presses.join_ok()
             one.join_ok()
             two.join_ok()
             three.join_ok()
+            four.join_ok()
             code
         }
     }

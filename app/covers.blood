@@ -16,7 +16,7 @@ pub fn is_safe(url: str) -> bool {
 priv fn fetch(url: str) -> Option<image.Image> needs { std.sys.Process } {
     if !is_safe(url) { return .None }
     let c = app.platform.command("curl", [
-        "--silent", "--fail", "--globoff", "--proto", "=https", "--retry", "2",
+        "--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--retry", "2",
         "--max-time", "$PATIENCE_S", "--url", url.clone(),
     ])
     c.stderr = .Null
@@ -25,15 +25,48 @@ priv fn fetch(url: str) -> Option<image.Image> needs { std.sys.Process } {
     (try image.decode(got.stdout, image.Caps.default())).ok()
 }
 
+/// Four bytes for each pixel, `w` times `h`.
+pub struct Pixels { pub w: u64, pub h: u64, pub bytes: Vec<u8> }
+
+/// The whole picture, no side longer than `side`. Each new pixel is the average of those it
+/// replaces. A smaller picture stays as it is.
+pub fn shrink(move p: Pixels, side: u64) -> Pixels {
+    let longer = std.num.max(p.w, p.h)
+    if longer <= side { return p }
+    let (w, h) = (std.num.max(p.w * side / longer, 1), std.num.max(p.h * side / longer, 1))
+    let bytes: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        let (top, bottom) = (y * p.h / h, std.num.max((y + 1) * p.h / h, y * p.h / h + 1))
+        for x in 0..w {
+            let (left, right) = (x * p.w / w, std.num.max((x + 1) * p.w / w, x * p.w / w + 1))
+            let sum: [u64; 4] = [0; 4]
+            for row in top..bottom {
+                for i in row * p.w + left..row * p.w + right {
+                    for k in 0..4u64 { sum[k] += p.bytes[i * 4 + k].to_u64() }
+                }
+            }
+            let count = (bottom - top) * (right - left)
+            for k in 0..4u64 { bytes.push(((sum[k] + count / 2) / count).to_u8()) }
+        }
+    }
+    Pixels { w, h, bytes }
+}
+
 /// Fetches one after the other until the list closes.
-pub fn run(wanted: std.sync.Channel<str>) needs { app.Mail, std.sys.Process } {
+pub fn run(wanted: std.sync.Channel<core.music.Art>) needs { app.Mail, std.sys.Process } {
     // Ends: when the window closes the list.
     loop {
-        let url = wanted.recv() catch { std.sync.ChannelClosed => break }
+        let art = wanted.recv() catch { std.sync.ChannelClosed => break }
         // What is still waiting would only hold up the end.
         if wanted.is_closed() { break }
-        if fetch(url) is .Some(i) {
-            app.Mail.post(.Picture { url, w: i.w, h: i.h, pixels: i.pixels })
+        match fetch(art.url) {
+            .Some(i) => {
+                let whole = Pixels { w: i.w.to_u64(), h: i.h.to_u64(), bytes: i.pixels }
+                let p = shrink(move whole, art.size.pixels())
+                let (w, h) = (p.w.to_u32(), p.h.to_u32())
+                app.Mail.post(.Picture { art, w, h, pixels: p.bytes })
+            }
+            .None => app.Mail.post(.News(.NoCover { art }))
         }
     }
 }

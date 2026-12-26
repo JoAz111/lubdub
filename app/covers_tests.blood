@@ -5,3 +5,19 @@ test "only a plain web address is fetched" {
     let wrong = ["", "http://a.b", "file:///etc/hosts", "--output", "https://a b", "https://a\nb"]
     for url in wrong { assert !is_safe(url) }
 }
+
+test "a cover is made smaller as a whole, and never larger" {
+    let bytes: Vec<u8> = []
+    // The left half is black, the right one white.
+    for i in 0..640u64 * 640 {
+        let c: u8 = if i % 640 < 320 { 0 } else { 255 }
+        for part in [c, c, c, 255u8] { bytes.push(part) }
+    }
+    let small = shrink(Pixels { w: 640, h: 640, bytes }, 108)
+    assert (small.w, small.h, small.bytes.len()) == (108, 108, 108 * 108 * 4)
+    assert small.bytes[53 * 4] == 0 && small.bytes[54 * 4] == 255
+    let same = shrink(move small, 400)
+    assert same.w == 108
+    let wide = shrink(Pixels { w: 200, h: 100, bytes: Vec.filled(80_000, 9) }, 108)
+    assert (wide.w, wide.h, wide.bytes[0]) == (108, 54, 9)
+}

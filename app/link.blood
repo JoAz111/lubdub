@@ -4,7 +4,6 @@ namespace app.link
 
 /// The name that Spotify's apps show for this computer.
 pub const NAME: str = "Lubdub"
-pub const KEY_PAGE: str = "https://developer.spotify.com/dashboard/soloist"
 
 priv const ORDERS_MAX: u64 = 256
 priv const WINDOW: std.sys.Token = std.sys.Token { raw: 1 }
@@ -363,14 +362,6 @@ pub fn run(folders: Option<app.platform.Folders>, d: Desk)
     std.sys.Poll.close(mut poller) catch { e => note(e) }
 }
 
-/// Makes the folder, for this user alone: the key is in it.
-priv fn make_private(path: str) -> bool needs { std.sys.Fs } {
-    if has(path) { return true }
-    let above = std.path.parent(path) ?? return false
-    if (try std.sys.Fs.make_dir_all(above)).is_err() { return false }
-    (try std.sys.Fs.create_dir_mode(path, 0o700)).is_ok()
-}
-
 /// Two Lubdubs may not share one Soloist, so the first one holds a lock while it plays.
 priv fn locked(
     d: Desk,
@@ -381,7 +372,7 @@ priv fn locked(
     needs { Tools }
     fails { Closing, core.sound.Fault }
 {
-    if !make_private(f.data) { fail .NoHome }
+    if !app.platform.private_folder(f.data) { fail .NoHome }
     if (try std.sys.Fs.make_dir_all("${f.data}/bin")).is_err() { fail .NoHome }
     let held = std.sys.Fs.try_lock_path("${f.data}/lubdub.lock") catch {
         std.sys.IoError { .. } => fail .NoHome

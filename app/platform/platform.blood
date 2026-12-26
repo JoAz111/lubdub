@@ -61,6 +61,32 @@ pub fn command(program: str, move args: Vec<str>) -> std.sys.Command {
     c
 }
 
+/// Runs a short program with `input` as its standard input, where other programs cannot look.
+/// `.None` when it did not run. The program has to end by itself.
+pub fn tell(c: std.sys.Command, input: str) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false,
+    }) catch { std.sys.IoError { .. } => return .None }
+    if (try child.write_all(input)).is_err() {
+        child.abort()
+        return .None
+    }
+    child.close_stdin()
+    (try child.close()).ok()
+}
+
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Sees to it that the folder is there, for this user alone. Several threads may ask at once.
+pub fn private_folder(path: str) -> bool needs { std.sys.Fs } {
+    if is_there(path) { return true }
+    let above = std.path.parent(path) ?? return false
+    if (try std.sys.Fs.make_dir_all(above)).is_err() { return false }
+    (try std.sys.Fs.create_dir_mode(path, 0o700)).is_ok() || is_there(path)
+}
+
 /// Runs a program until it ends, or until standard input closes. The system closes that when
 /// Lubdub ends, even after a crash. Three seconds later the program is stopped by force.
 /// Adapted from Systol (see NOTICE.md).

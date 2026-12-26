@@ -4,6 +4,10 @@ priv fn song(name: str) -> core.music.Track {
     core.music.Track { uri: name.clone(), title: name.clone(), duration_ms: 200_000 }
 }
 
+priv fn list(uri: str) -> core.music.Collection {
+    core.music.Collection { uri: uri.clone(), art: "art of $uri", poster: "poster of $uri" }
+}
+
 priv fn playing() -> State {
     let s = State { now_ms: 10_000, sound: .Ready }
     s.player = core.player.Player {
@@ -63,14 +67,14 @@ test "an error does not make us ask forever" {
 }
 
 test "a late answer for a page that was left is dropped" {
-    let s = State {}
+    let s = State { library: [list("one"), list("two")] }
     update(mut s, .Open { uri: "one" })
     update(mut s, .Open { uri: "two" })
-    receive(mut s, .Tracks { visit: 1, tracks: [song("old")] })
+    receive(mut s, .Tracks { visit: 1, offset: 0, tracks: [song("old")], more: false })
     assert s.tracks.is_empty() && s.load is .Waiting
     receive(mut s, .LoadFailed { visit: 1 })
     assert s.load is .Waiting
-    receive(mut s, .Tracks { visit: 2, tracks: [song("new")] })
+    receive(mut s, .Tracks { visit: 2, offset: 0, tracks: [song("new")], more: false })
     assert s.tracks[0].uri == "new" && s.load is .Ready
 }
 
@@ -100,12 +104,24 @@ test "dragging the volume leaves only its last value to send" {
 
 test "a song in a list starts through the Web API, inside its list" {
     let s = playing()
+    s.library = [list("list"), list(core.music.LIKED)]
     update(mut s, .Open { uri: "list" })
-    receive(mut s, .Tracks { visit: 1, tracks: [song("x"), song("y")] })
+    let two: Vec<core.music.Track> = [song("x"), song("y")]
+    receive(mut s, .Tracks { visit: 1, offset: 0, tracks: two.clone(), more: false })
     s.outbox = []
     update(mut s, .PlayRow { at: 1 })
     update(mut s, .PlayRow { at: 9 })
     assert s.outbox == [Effect.PlayIn { context: "list", track: "y" }]
+    assert !s.plays(core.music.LIKED)
+    // The liked songs are no list that Spotify can start.
+    update(mut s, .Open { uri: core.music.LIKED })
+    receive(mut s, .Tracks { visit: 2, offset: 0, tracks: two, more: false })
+    s.outbox = []
+    update(mut s, .PlayRow { at: 0 })
+    assert s.outbox == [Effect.PlayThese { uris: ["x", "y"] }]
+    assert s.plays(core.music.LIKED)
+    s.player.context = "spotify:album:z"
+    assert !s.plays(core.music.LIKED)
 }
 
 test "nothing repeats while nothing plays" {
@@ -115,20 +131,92 @@ test "nothing repeats while nothing plays" {
     assert s.rest_ms() == .Some(700)
 }
 
-test "each cover is asked for once" {
+/// The covers asked for since the last look.
+priv fn asked(mut s: State) -> Vec<core.music.Art> {
+    look(mut s, (0, 0))
+    let out: Vec<core.music.Art> = []
+    for e in std.mem.take(mut s.outbox) { if e is .LoadCover { art } { out.push(art.clone()) } }
+    out
+}
+
+test "each cover is asked for once, and a few at a time" {
+    let s = State { library: [list("a"), list("a")] }
+    assert asked(mut s).len() == 1 && asked(mut s).is_empty()
+    for i in 0..200u64 { s.library.push(list("$i")) }
+    let first = asked(mut s)
+    assert first.len() < 50 && asked(mut s).is_empty()
+    // Each that ends, well or not, makes room for one more.
+    s.covers.hang(first[0], 7, 0)
+    receive(mut s, .NoCover { art: first[1].clone() })
+    receive(mut s, .NoCover { art: first[1].clone() })
+    assert asked(mut s).len() == 2
+    assert s.covers.of(first[0].url, .Small).image == 7
+}
+
+test "covers out of sight are given back when there are too many" {
     let s = State {}
-    let list = core.music.Collection { uri: "l", art: "c" }
-    receive(mut s, .Library { items: [list.clone(), list] })
-    let n: u64 = 0
-    for e in s.outbox { if e is .LoadCover { .. } { n += 1 } }
-    assert n == 1
+    let image: u32 = 0
+    for page in 0..40u64 {
+        s.library = []
+        for i in 0..30u64 { s.library.push(list("$page-$i")) }
+        for art in asked(mut s) {
+            image += 1
+            s.covers.hang(art, image, 0)
+        }
+        assert s.covers.is_sound()
+    }
+    // The oldest went, and what is in sight stayed.
+    assert s.covers.retired.len() >= 200 && s.covers.retired[0] <= 200
+    assert s.covers.of("art of 39-0", .Small).image != 0
+}
+
+test "a long list arrives in parts, and a gap adds nothing" {
+    let s = State { library: [list("one")] }
+    update(mut s, .Open { uri: "one" })
+    for offset in [0u64, 2, 6] {
+        let tracks: Vec<core.music.Track> = [song("$offset"), song("b")]
+        receive(mut s, .Tracks { visit: 1, offset, tracks, more: true })
+    }
+    assert s.tracks.len() == 4 && s.more && s.length_ms == 800_000
+    // A fresh copy takes the place of a saved one.
+    receive(mut s, .Tracks { visit: 1, offset: 0, tracks: [song("new")], more: false })
+    assert s.tracks.len() == 1 && !s.more && s.length_ms == 200_000
+}
+
+test "signing in asks for the client ID once, and signing out leaves nothing behind" {
+    let s = State { account: .NeedsId }
+    update(mut s, .Account(.SignIn))
+    assert s.asks_id && s.outbox.is_empty()
+    update(mut s, .Account(.IdText { text: "a secret" }))
+    update(mut s, .Account(.SaveId))
+    assert s.id_refused
+    update(mut s, .Account(.IdText { text: " 0123456789abcdef0123456789abcdef " }))
+    update(mut s, .Account(.SaveId))
+    assert s.account is .Browser && s.outbox.len() == 1 && s.outbox[0] is .SignIn { .. }
+    s.outbox = []
+    // A wrong ID shows only in the browser, so there is a way back to the field.
+    update(mut s, .Account(.ChangeId))
+    receive(mut s, .Account(.SignedOut))
+    assert s.asks_id && s.outbox == [Effect.StopSignIn]
+    update(mut s, .Account(.SaveId))
+    s.outbox = []
+    receive(mut s, .Account(.SignedIn))
+    receive(mut s, .Library { items: [list("mine")] })
+    let visit = s.visit
+    receive(mut s, .Tracks { visit, offset: 0, tracks: [song("x")], more: false })
+    assert s.open == "mine" && s.tracks.len() == 1
+    receive(mut s, .Trouble(.Expired))
+    assert s.account is .SignedOut && s.library.is_empty() && s.tracks.is_empty()
+    assert s.trouble == .Some(core.account.Trouble.Expired)
 }
 
 /// Late answers too, but none for a page that was never opened.
 priv fn any_news(mut t: std.Tape, visit: u64) -> News {
     let page = visit - t.pick(std.num.min(visit, 3) + 1)
     match t.draw<News>() {
-        .Tracks { tracks, .. } => .Tracks { visit: page, tracks }
+        .Tracks { tracks, more, offset, .. } => {
+            .Tracks { visit: page, offset: if more { 0 } else { offset % 8 }, tracks, more }
+        }
         .LoadFailed { .. } => .LoadFailed { visit: page }
         other => other
     }
@@ -146,6 +234,7 @@ test "whatever arrives in whatever order, the state stays sound" {
             // What the window reads in every frame.
             let _ = (s.position(), s.rest_ms())
             if t.pick(4) == 0 { s.outbox = [] }
+            look(mut s, (t.pick(9), t.pick(9)))
             sound = sound && s.is_sound()
         }
         sound
