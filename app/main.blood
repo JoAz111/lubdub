@@ -90,7 +90,7 @@ priv fn work(
             let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
             if !copied { core.state.receive(mut s, .Trouble(.NotCopied)) }
         }
-        app.Outside.ask(effect, s.now_ms)
+        if app.Outside.ask(effect, s.now_ms) is .Some(news) { core.state.receive(mut s, news) }
     }
     let changed = false
     for parcel in move app.Outside.collect(s.now_ms) {

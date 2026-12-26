@@ -1,0 +1,17 @@
+namespace app
+
+test "a link that could not be copied is told, and the state hears of it" {
+    provide { ui.WindowHost } {
+        provide { app.panel.Panel.Silent } {
+            provide { app.Outside.Demo(0, 14) } {
+                let s = core.state.State { account: .SignedIn }
+                s.outbox.push(.Copy { text: "https://open.spotify.com/track/a" })
+                // No window is open, so there is nobody who could copy.
+                let r = ui.app.Runner.open_headless<ui.app.Main, core.state.Msg>()
+                let _ = work(mut s, mut r)
+                assert s.trouble == .Some(core.account.Trouble.NotCopied)
+                r.close()
+            }
+        }
+    }
+}

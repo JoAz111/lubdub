@@ -11,8 +11,8 @@ pub enum Parcel {
 }
 
 pub service Outside {
-    /// Hands over an effect. The answer comes later, through `collect`.
-    fn ask(move effect: core.state.Effect, now_ms: u64)
+    /// Hands over an effect. The answer comes later, through `collect`, unless it is known at once.
+    fn ask(move effect: core.state.Effect, now_ms: u64) -> Option<core.state.News>
     /// Everything that came back since the last call.
     fn collect(now_ms: u64) -> Vec<Parcel>
     /// The window to wake when something came back.
@@ -35,14 +35,15 @@ pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
     }
 }
 
+/// Without [[Mail]]: only the window's thread empties the box, so it would wait for itself there.
 pub layer Outside.Live(
     link: app.link.Desk,
     library: app.library.Desk,
     wanted: std.sync.Channel<core.music.Art>,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
-): Outside needs { Mail, app.panel.Panel, ui.desktop.Host } {
-    fn ask(move effect: core.state.Effect, _now_ms: u64) {
+): Outside needs { app.panel.Panel, ui.desktop.Host } {
+    fn ask(move effect: core.state.Effect, _now_ms: u64) -> Option<core.state.News> {
         match move effect {
             .Soloist(command) => link.tell(.Say { command })
             .PlayIn { context, track } => library.tell(.PlayIn { context, track })
@@ -58,7 +59,7 @@ pub layer Outside.Live(
             .Search { visit, text } => library.tell(.Search { visit, text })
             // A lost one would leave a heart that lies.
             .Keep { thing, on } => if !library.try_tell(.Keep { thing: thing.clone(), on }) {
-                Mail.post(.News(.NotKept { thing, on }))
+                return .Some(.NotKept { thing, on })
             }
             // The window does this one itself.
             .Copy { .. } => {}
@@ -67,13 +68,14 @@ pub layer Outside.Live(
             .Show { shown } => app.panel.Panel.show(shown)
             // The address is not printed: one for a sign-in is nobody else's business.
             .OpenPage { url } => if (try ui.desktop.open_url(url)).is_err() {
-                Mail.post(.News(.Trouble(.NoBrowser)))
+                return .Some(.Trouble(.NoBrowser))
             }
             // The state asks for fewer at once than there is room.
             .LoadCover { art } => if wanted.try_send(art.clone()).is_err() {
-                Mail.post(.News(.NoCover { art }))
+                return .Some(.NoCover { art })
             }
         }
+        .None
     }
     fn collect(_now_ms: u64) -> Vec<Parcel> {
         bell.answer()

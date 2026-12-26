@@ -29,7 +29,10 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
         }
         .Context { uri } => s.player.context = uri
         .Device { active } => s.player.active = active
-        .Queue { upcoming } => s.upcoming = upcoming
+        .Queue { upcoming } => {
+            s.upcoming = upcoming
+            check_menu(mut s)
+        }
         // What was shown early may be wrong. Only after a press: signed out, asking fails too, and
         // would go on forever.
         .Failed { .. } => if waiting { send(mut s, .Soloist(.GetState)) }
@@ -99,4 +102,5 @@ priv fn add_tracks(mut s: State, offset: u64, move tracks: Vec<core.music.Track>
     s.tracks.append_move(tracks)
     s.more = more
     s.load = .Ready
+    check_menu(mut s)
 }

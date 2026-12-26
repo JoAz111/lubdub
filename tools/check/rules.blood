@@ -36,7 +36,8 @@ pub struct Finding {
     pub line: u64 = 0
 }
 
-/// What not to write, and what Blood has instead. From its own style guide.
+/// What not to write, and what Blood has instead. From its own style guide. One that ends in a
+/// letter is a whole name: `std.Vec` says nothing about `std.VecDeque`.
 priv const IDIOMS: [(str, str); 16] = [
     ("Option.Some {", ".Some(x)"),
     ("Result.Ok {", ".Ok(x)"),
@@ -141,7 +142,7 @@ priv fn inspect_blood(mut found: Vec<Finding>, path: str, text: str) {
         if is_unmarked(line) { report(mut found, .UnmarkedItem, path, at) }
         if has_short_name(line) { report(mut found, .ShortName, path, at) }
         for row in 0..IDIOMS.len() {
-            if line.contains(IDIOMS[row].0) { report(mut found, .Unidiomatic { row }, path, at) }
+            if has_idiom(line, IDIOMS[row].0) { report(mut found, .Unidiomatic { row }, path, at) }
         }
         if path.starts_with("core/") && !is_test && reaches_outside(line) {
             report(mut found, .OutsideInCore, path, at)
@@ -155,6 +156,20 @@ priv fn inspect_blood(mut found: Vec<Finding>, path: str, text: str) {
             opened = 0
         }
     }
+}
+
+/// Whether `old` is in `line`, and not only as the start of a longer name.
+priv fn has_idiom(line: str, old: str) -> bool {
+    if !is_in_name(old.byte(old.len() - 1)) { return line.contains(old) }
+    let parts = line.split(old)
+    for i in 1..parts.len() {
+        if parts[i].is_empty() || !is_in_name(parts[i].byte(0)) { return true }
+    }
+    false
+}
+
+priv fn is_in_name(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 priv fn character_count(line: str) -> u64 {

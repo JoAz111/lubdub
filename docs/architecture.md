@@ -45,7 +45,7 @@ ten icons have no Linux or Windows version yet.
 ```
 
 One rule holds it together: **only the UI thread changes state.** Everything else sends it
-messages.
+messages. It never waits for them either: what it cannot hand over, `Outside.ask` tells it at once.
 
 The outside is one service, `app.Outside`. The state asks it with an `Effect` and hears back with
 `News`. It has two layers, `Outside.Live` and `Outside.Demo`, and the window can't tell them apart.
@@ -209,14 +209,15 @@ copy the link.
 
 Its lines and what it is about are fixed when it opens. The next song may start meanwhile, and no
 line moves away under the pointer. The window looks up where the button is before every frame, and
-the menu closes when the button is gone or was scrolled out of the page. The arrow keys and Tab go
+the menu closes when the button is gone, was scrolled out of the page or belongs to another song. The arrow keys and Tab go
 from line to line, Enter picks one, and Escape closes it. In a list, the button and an empty heart
 show only under the pointer, and the keyboard cannot reach them there.
 
 ## The page of the song that plays
 
 The cover is as large as the window allows, up to 640 points. Spotify has none with more than 640
-pixels, so a screen with two pixels per point stretches it above 320 points. Beside it are the ten songs that Soloist says come next, and the list they are from.
+pixels, so a screen with two pixels per point stretches it above 320 points. Beside it are the ten
+songs that Soloist says come next, and the list they are from.
 
 ## Sound quality
 

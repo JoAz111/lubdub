@@ -55,6 +55,19 @@ test "old spellings are answered with the new one" {
     assert broken("app/a.blood", file("    let a = \"Option.Some {\"")) == []
 }
 
+test "an old spelling is a whole name, and not the start of a longer one" {
+    let deque = file("priv fn f(d: std.VecDeque<u8>, s: std.OptionSet, r: std.ResultLog) {}")
+    assert broken("app/a.blood", deque) == []
+    assert broken("app/a.blood", file("    let s: std.sync.SharedPool = make()")) == []
+    assert broken("app/a.blood", file("    a: std.sync.MutexGuard<u8>")) == []
+    for old in ["std.Vec<u8>", "std.Vec", "std.Option<u8>", "std.Result<u8, E>", "std.Vec.new()"] {
+        assert broken("app/a.blood", file("    a: $old"))[0] is .Unidiomatic { .. }
+    }
+    // A good name does not hide a bad one behind it.
+    let both = file("    a: (std.VecDeque<u8>, std.Vec<u8>)")
+    assert broken("app/a.blood", both)[0] is .Unidiomatic { .. }
+}
+
 test "the core cannot reach outside, and the app can" {
     let clock = file("priv fn f() needs { std.sys.Clock } {}")
     assert broken("core/a.blood", clock) == [Rule.OutsideInCore]

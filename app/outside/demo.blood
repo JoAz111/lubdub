@@ -322,7 +322,7 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside
 {
     let all: Shared<Mutex<Pretended>> = pretend(now_ms, count)
     defer drop(move all)
-    fn ask(move effect: core.state.Effect, now_ms: u64) {
+    fn ask(move effect: core.state.Effect, now_ms: u64) -> Option<core.state.News> {
         all.with_mutex { mut p =>
             if effect is .LoadCover { art } {
                 let (w, h) = (SIDE.to_u32(), SIDE.to_u32())
@@ -331,6 +331,7 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside
             if effect is .Show { shown } { app.panel.Panel.show(shown) }
             for news in p.stage.answer(effect, now_ms) { p.out.push(.News(news.clone())) }
         }
+        .None
     }
     fn collect(now_ms: u64) -> Vec<app.Parcel> {
         all.with_mutex { mut p =>

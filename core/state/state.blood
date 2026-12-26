@@ -265,8 +265,10 @@ pub fn State.position(s: State) -> u64 { s.scrub ?? s.player.position(s.now_ms) 
 pub fn State.plays(s: State, uri: str) -> bool {
     let context = s.player.context
     if uri != core.music.LIKED { return !uri.is_empty() && context == uri }
-    let others = ["spotify:playlist:", "spotify:album:", "spotify:artist:"]
-    let elsewhere = others.any({ p => context.starts_with(p) })
+    let elsewhere = match core.music.target(context) {
+        .List(.Playlist) | .List(.Album) | .List(.Artist) => true
+        .List(.Liked) | .Song | .Episode | .Other => false
+    }
     s.from_liked && !elsewhere
 }
 

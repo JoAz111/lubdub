@@ -1,0 +1,55 @@
+namespace app
+
+pub layer app.panel.Panel.Silent: app.panel.Panel {
+    fn open(_window: u64) {}
+    fn keys() -> Vec<core.player.Key> { [] }
+    fn show(_shown: Option<core.player.Shown>) {}
+    fn paint(_art: str, move _cover: image.Image) {}
+}
+
+/// Asks for more of everything than any queue takes. Nobody empties one.
+priv fn crowd(
+    desk: app.link.Desk,
+    library: app.library.Desk,
+    wanted: std.sync.Channel<core.music.Art>,
+    box: std.sync.Channel<Parcel>,
+    bell: app.bell.Bell,
+) -> Vec<core.state.News> needs { app.panel.Panel, ui.desktop.Host } {
+    let told: Vec<core.state.News> = []
+    let thing = core.music.Thing.Song(core.music.Track { uri: "spotify:track:a" })
+    let art = core.music.Art { url: "a" }
+    provide { Outside.Live(desk, library, wanted, box, bell) } {
+        for _ in 0..200 {
+            if Outside.ask(.Keep { thing: thing.clone(), on: true }, 0) is .Some(n) { told.push(n) }
+            if Outside.ask(.LoadCover { art: art.clone() }, 0) is .Some(n) { told.push(n) }
+            // No page, so no browser opens.
+            if Outside.ask(.OpenPage { url: "nowhere" }, 0) is .Some(n) { told.push(n) }
+        }
+    }
+    told
+}
+
+@timeout(ms: 5000)
+test "the window never waits, even when every queue and its own box are full" {
+    provide {
+        app.panel.Panel.Silent, std.sys.Host, ui.desktop.DesktopSys,
+        ui.desktop.Host.Live,
+    } {
+        let bell = app.bell.Bell.new()
+        defer bell.close()
+        let desk = app.link.Desk.open()?
+        defer desk.release()
+        let library = app.library.Desk.open()
+        defer library.release()
+        let wanted = std.sync.Channel.new<core.music.Art>(1)
+        defer std.sync.Channel.release(move wanted)
+        let box = std.sync.Channel.new<Parcel>(1)
+        defer std.sync.Channel.release(move box)
+        assert box.try_send(.News(.Sound(.Ready))).is_ok()
+        let told = crowd(desk, library, wanted, box, bell)
+        // Whatever found no room is told at once, and not one of them is lost.
+        assert told.count({ n => n is .NotKept { .. } }) == 200 - 64
+        assert told.count({ n => n is .NoCover { .. } }) == 200 - 1
+        assert told.count({ n => n is .Trouble(.NoBrowser) }) == 200
+    }
+}

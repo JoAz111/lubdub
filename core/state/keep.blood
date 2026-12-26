@@ -148,6 +148,19 @@ pub fn see(mut s: State, sight: Sight) {
     if sight.menu.is_none() { s.menu = .None }
 }
 
+/// Closes the menu of a row that shows another song by now. Following the song would move the lines
+/// away under the pointer.
+priv fn check_menu(mut s: State) {
+    let .Some(m) = s.menu else { return }
+    let moves = match m.spot {
+        .Row { .. } | .Upcoming { .. } => true
+        .Playing | .Stage | .Head => false
+    }
+    if !moves { return }
+    let there = if s.thing(m.spot) is .Some(t) { t.uri() } else { "" }
+    if there != m.about.uri() { s.menu = .None }
+}
+
 /// Does what line `at` of the menu says, and closes it.
 priv fn pick(mut s: State, at: u64) {
     let .Some(menu) = std.mem.take(mut s.menu) else { return }

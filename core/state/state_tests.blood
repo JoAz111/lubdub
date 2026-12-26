@@ -359,6 +359,26 @@ test "the lines of an open menu stay in their place, and it closes when its butt
     assert s.menu.is_none()
 }
 
+test "a menu in the queue or in a list closes when another song moves to its place" {
+    let s = playing()
+    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")] }))
+    update(mut s, .Menu { spot: .Upcoming { at: 1 } })
+    // The same queue once more moves nothing.
+    receive(mut s, .Soloist(.Queue { upcoming: [song("b"), song("c")] }))
+    assert s.menu.is_some()
+    receive(mut s, .Soloist(.Queue { upcoming: [song("c"), song("d")] }))
+    assert s.menu.is_none()
+    s.library = [list("one")]
+    update(mut s, .Open { uri: "one" })
+    receive(mut s, .Tracks { visit: s.visit, offset: 0, tracks: [song("x")], more: true })
+    update(mut s, .Menu { spot: .Row { at: 0 } })
+    receive(mut s, .Tracks { visit: s.visit, offset: 1, tracks: [song("y")], more: false })
+    assert s.menu.is_some()
+    // A fresh copy of the list takes the place of a saved one.
+    receive(mut s, .Tracks { visit: s.visit, offset: 0, tracks: [song("new")], more: false })
+    assert s.menu.is_none()
+}
+
 test "of the largest covers, only a few are kept" {
     let s = State { page: .Now }
     for i in 0..20u32 {
