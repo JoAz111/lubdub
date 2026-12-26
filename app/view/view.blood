@@ -49,16 +49,42 @@ priv const STEP: u64 = 8
 /// So many songs more on each side, for a scroll that is faster than the next frame.
 priv const SPARE: u64 = 8
 
-/// Which songs to describe, `first..end`: those in sight and a few around them, however long the
-/// list is.
+/// The rows that can be seen, `first..end`, when the first one is `top` below the start of what
+/// scrolls. It may end after the last row.
+priv fn rows_seen(y: f32, h: f32, top: f32) -> (u64, u64) {
+    let seen = (std.num.max(h, 0.0) / app.look.ROW_H).to_u64() + 1
+    let row = (std.num.max(y - top, 0.0) / app.look.ROW_H).to_u64()
+    (row, row + seen)
+}
+
+/// Which of `all` rows to describe, `first..end`: those that can be seen and a few around them.
+priv fn rows_near(rows: (u64, u64), all: u64) -> (u64, u64) {
+    let seen = rows.1 - rows.0
+    // A list that got shorter, or a taller window: the last screenful has to be there.
+    let top = std.num.min(rows.0 - rows.0 % STEP, all.saturating_sub(seen))
+    (top.saturating_sub(SPARE), std.num.min(top + STEP + seen + SPARE, all))
+}
+
+/// Which songs to describe, however long the list is.
 pub fn in_sight(s: core.state.State) -> (u64, u64) {
     let all = s.tracks.len()
     if s.has_cards() { return (0, all) }
-    let seen = (std.num.max(s.sight.h, 0.0) / app.look.ROW_H).to_u64() + 1
-    let row = (std.num.max(s.sight.y - ROWS_TOP, 0.0) / app.look.ROW_H).to_u64()
-    // A list that got shorter, or a taller window: the last screenful has to be there.
-    let top = std.num.min(row - row % STEP, all.saturating_sub(seen))
-    (top.saturating_sub(SPARE), std.num.min(top + STEP + seen + SPARE, all))
+    rows_near(rows_seen(s.sight.y, s.sight.h, ROWS_TOP), all)
+}
+
+/// The lists of the sidebar that can be seen.
+pub fn lists_seen(s: core.state.State) -> (u64, u64) {
+    rows_seen(s.sight.side_y, s.sight.h, app.look.APART)
+}
+
+/// Which lists of the sidebar to describe, however large the library is.
+pub fn lists_in_sight(s: core.state.State) -> (u64, u64) {
+    rows_near(lists_seen(s), s.library.len())
+}
+
+/// Stands in for `rows` rows that are not described, so that the others keep their place.
+priv fn rows_gap(mut v: ui.View<core.state.Msg>, key: str, rows: u64) {
+    if rows > 0 { v.spacer(key, .Fill, .Fixed(rows.to_f32() * app.look.ROW_H)) }
 }
 
 /// The first page keeps its place while its favourites change.
@@ -83,9 +109,7 @@ pub fn lists_id() -> ui.Id {
 pub fn rows_in_sight(s: core.state.State) -> Option<(u64, u64)> {
     let .List { list } = s.page else { return .None }
     if s.has_cards() || list.kind() is .Album { return .None }
-    let seen = (std.num.max(s.sight.h, 0.0) / app.look.ROW_H).to_u64() + 1
-    let row = (std.num.max(s.sight.y - ROWS_TOP, 0.0) / app.look.ROW_H).to_u64()
-    .Some((row, row + seen))
+    .Some(rows_seen(s.sight.y, s.sight.h, ROWS_TOP))
 }
 
 /// How long a list takes: `46 min`, or `3 h 20 min`.
@@ -291,11 +315,9 @@ priv fn list_page(
         if s.has_cards() { found(s, inner, mut v, mut places) } else {
             v.spacer("gap", .Fill, .Fixed(HERO_GAP))
             let (first, end) = in_sight(s)
-            if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * app.look.ROW_H)) }
+            rows_gap(mut v, "above", first)
             for i in first..end { track_row(s, i, inner, mut v, mut places) }
-            if end < s.tracks.len() {
-                v.spacer("below", .Fill, .Fixed((s.tracks.len() - end).to_f32() * app.look.ROW_H))
-            }
+            rows_gap(mut v, "below", s.tracks.len() - end)
             if !s.more && c.by.len() > 0 {
                 let title = "More by ${c.by[0].name}"
                 cards(s, title, s.albums, .None, MANY, inner, mut v, mut places)

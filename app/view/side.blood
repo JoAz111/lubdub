@@ -32,7 +32,10 @@ priv fn sidebar(
             "lists",
             ui.Box { h: .Fill, pad: ui.Insets.xy(app.look.APART, app.look.APART) },
         ) { mut v =>
-            for i in 0..s.library.len() { side_item(s, s.library[i], i, width, mut v, mut places) }
+            let (first, end) = lists_in_sight(s)
+            rows_gap(mut v, "above", first)
+            for i in first..end { side_item(s, s.library[i], i, width, mut v, mut places) }
+            rows_gap(mut v, "below", s.library.len() - end)
         }
         let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
         v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })

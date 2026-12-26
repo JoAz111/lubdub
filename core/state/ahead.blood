@@ -53,21 +53,20 @@ priv fn distance(away: f32, up: bool, screen: f32) -> Option<f32> {
     .Some(if ahead { far } else { far * READY_AHEAD / READY_BEHIND })
 }
 
-/// The covers of a long list that the window has not described yet, as if it had. `rows` are the
-/// songs in sight.
-priv fn undescribed(s: State, rows: (u64, u64), screen: f32) -> Vec<Spotted> {
-    let (first, end) = (std.num.min(rows.0, s.tracks.len()), std.num.min(rows.1, s.tracks.len()))
+/// The covers of a long strip that the window has not described yet, as if it had. `rows` are those
+/// in sight.
+priv fn undescribed(s: State, strip: Strip, rows: (u64, u64), screen: f32) -> Vec<Spotted> {
+    let all = match strip { .Page => s.tracks.len(), .Side => s.library.len() }
+    let (first, end) = (std.num.min(rows.0, all), std.num.min(rows.1, all))
     let out: Vec<Spotted> = []
     if end <= first { return out }
     let one = screen / (end - first).to_f32()
     let reach = (STORED_AHEAD * (end - first).to_f32()).to_u64()
-    for i in first.saturating_sub(reach)..first {
-        let art = core.music.Art { url: s.tracks[i].art.clone() }
-        out.push(Spotted { art, strip: .Page, away: 0.0 - (first - i).to_f32() * one })
-    }
-    for i in end..std.num.min(end + reach, s.tracks.len()) {
-        let art = core.music.Art { url: s.tracks[i].art.clone() }
-        out.push(Spotted { art, strip: .Page, away: (i + 1 - end).to_f32() * one })
+    for i in first.saturating_sub(reach)..std.num.min(end + reach, all) {
+        if i >= first && i < end { continue }
+        let away = if i < first { 0.0 - (first - i).to_f32() } else { (i + 1 - end).to_f32() }
+        let url = match strip { .Page => s.tracks[i].art, .Side => s.library[i].art }
+        out.push(Spotted { art: core.music.Art { url: url.clone() }, strip, away: away * one })
     }
     out
 }
@@ -100,12 +99,18 @@ priv fn rings(s: State, all: Vec<Spotted>, screen: f32) -> (Vec<core.music.Art>,
     (near, later)
 }
 
-/// Asks for the covers around the eye. `spotted` is what the window described, and `rows` the
-/// songs in sight of a long list with covers. Call it whenever something changed. It asks for
-/// something only when that is not what it asked for last.
-pub fn look(mut s: State, move spotted: Vec<Spotted>, rows: Option<(u64, u64)>) {
+/// Asks for the covers around the eye. `spotted` is what the window described, `rows` the songs
+/// in sight of a long list with covers, and `lists` those of the sidebar. Call it whenever
+/// something changed. It asks for something only when that is not what it asked for last.
+pub fn look(
+    mut s: State,
+    move spotted: Vec<Spotted>,
+    rows: Option<(u64, u64)>,
+    lists: Option<(u64, u64)> = .None,
+) {
     let screen = std.num.max(s.sight.h, 1.0)
-    if rows is .Some(some) { spotted.append_move(undescribed(s, some, screen)) }
+    if rows is .Some(some) { spotted.append_move(undescribed(s, .Page, some, screen)) }
+    if lists is .Some(some) { spotted.append_move(undescribed(s, .Side, some, screen)) }
     let (near, later) = rings(s, spotted, screen)
     let hurried = s.is_hurried()
     if hurried { later = [] }

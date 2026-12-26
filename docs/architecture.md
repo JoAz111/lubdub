@@ -350,6 +350,10 @@ Blood lets tests swap out services, which suits this app:
 - Views run without a window using `ui.Scene` and `ui.FakeShell`.
 - `ui.lint_layout` and `ui.lint_contrast` look at every page in three sizes for parts that overlap or
   are cut off, targets too small to hit, and text too faint to read.
+- `app/view/cost_tests.blood` is the alarm for slow frames. It counts steps, memory requests and
+  copies with `@budget`, so it says the same on a busy machine, and holds a library of ten thousand
+  to the limits of one of a hundred. It does not see the graphics processor, nor how long a step
+  takes.
 - `--shot FILE` saves a picture without a window. `--open`, `--find`, `--now` and `--menu` say of
   what, and `--width` and `--height` how large.
 - Recorded data must have account details removed before it is committed.

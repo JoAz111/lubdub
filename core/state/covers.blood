@@ -11,8 +11,8 @@ pub const KEPT_MAX: u64 = 240
 /// How many of the largest are kept, which take 1.6 MB each: the one that plays, and those before
 /// it, for going back.
 priv const HUGE_MAX: u64 = 4
-/// How many go when the window has no room although we counted some.
-priv const REFUSED_LEAVE: u64 = 16
+/// However little room the window has, covers for so many are asked for. A tall one shows as many.
+priv const ROOM_MIN: u64 = 48
 
 /// How often a cover is asked for while it is wanted. After that, it has to go out of sight first.
 priv const TRIES_MAX: u64 = 5
@@ -53,6 +53,8 @@ pub struct Covers {
     /// The cover for the system's own panel, until it was handed over.
     priv panel: Option<core.music.Art> = .None
     priv looks: u64 = 0
+    /// How many the window has room for, as far as we know. Less once it refused one.
+    priv room: u64 = KEPT_MAX
     /// When the next failed one may be tried again.
     pub again_ms: Option<u64> = .None
     /// Images nobody needs anymore, for the window to give back.
@@ -111,7 +113,8 @@ pub fn Covers.want(
     }
     let urls = std.Set.with_capacity<str>(wanted.len())
     let coming: u64 = 0
-    for art in wanted {
+    // The most urgent ones get what room there is.
+    for art in wanted[0..std.num.min(wanted.len(), c.room)] {
         urls.insert(art.url.clone())
         if c.all.lookup(art) is .Some(have) {
             c.all.insert(art.clone(), Cover { seen: c.looks, ..have })
@@ -124,7 +127,7 @@ pub fn Covers.want(
     c.failures.retain { url, f =>
         f.gone || f.tries < TRIES_MAX || now_ms < f.again_ms || urls.contains(url)
     }
-    c.retire(c.all.keys(), (c.all.len() + coming).saturating_sub(KEPT_MAX))
+    c.retire(c.all.keys(), (c.all.len() + coming).saturating_sub(c.room))
     let large = [a.clone() for a in c.all.keys() if a.size is .Huge]
     let more = line.count({ a => a.size is .Huge })
     c.retire(large, (large.len() + more).saturating_sub(HUGE_MAX))
@@ -197,8 +200,11 @@ pub fn Covers.lose(mut c: Covers, art: core.music.Art, gone: bool, now_ms: u64) 
     c.failures.insert(art.url.clone(), Failure { tries, again_ms, gone })
 }
 
-/// The window had no room for it. Whatever is out of sight makes some, and it comes again later.
+/// The window had no room for it. So there is only room for those that are here, and from now
+/// on the least urgent ones make place. It comes again later.
 pub fn Covers.refuse(mut c: Covers, art: core.music.Art, now_ms: u64) {
-    c.retire(c.all.keys(), REFUSED_LEAVE)
+    // Those on their way back still take theirs.
+    let taken = c.all.len() + c.retired.len()
+    c.room = std.num.min(c.room, std.num.max(taken, ROOM_MIN))
     c.lose(art, false, now_ms)
 }

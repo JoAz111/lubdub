@@ -25,22 +25,35 @@ priv fn Wall.upload(mut w: Wall) -> u32 {
 priv const SCREEN: f32 = 760.0
 priv const ROW: f32 = 56.0
 
-/// What a window would report: a sidebar of which everything is described, and a page of which
-/// only the rows around the eye are.
-priv fn glance(s: State) -> (Vec<Spotted>, (u64, u64)) {
-    let out: Vec<Spotted> = []
-    for i in 0..s.library.len() {
-        let y = i.to_f32() * ROW - s.sight.side_y
+/// The rows of a strip around the eye, `first..end`.
+priv fn around(y: f32, all: u64) -> (u64, u64) {
+    let first = std.num.min((y / ROW).to_u64(), all)
+    (first, std.num.min(first + (SCREEN / ROW).to_u64() + 2, all))
+}
+
+/// What a window would report: the rows around the eye, on the page and in the sidebar.
+priv struct Glance { spotted: Vec<Spotted>, rows: (u64, u64), lists: (u64, u64) }
+
+priv fn glance(s: State) -> Glance {
+    let spotted: Vec<Spotted> = []
+    let lists = around(s.sight.side_y, s.library.len())
+    for i in lists.0..lists.1 {
         let art = core.music.Art { url: s.library[i].art.clone() }
-        out.push(Spotted { art, strip: .Side, away: away_of(y) })
+        let away = away_of(i.to_f32() * ROW - s.sight.side_y)
+        spotted.push(Spotted { art, strip: .Side, away })
     }
-    let first = (s.sight.y / ROW).to_u64()
-    let end = std.num.min(first + (SCREEN / ROW).to_u64() + 2, s.tracks.len())
-    for i in std.num.min(first, end)..end {
+    let rows = around(s.sight.y, s.tracks.len())
+    for i in rows.0..rows.1 {
         let art = core.music.Art { url: s.tracks[i].art.clone() }
-        out.push(Spotted { art, strip: .Page, away: away_of(i.to_f32() * ROW - s.sight.y) })
+        spotted.push(Spotted { art, strip: .Page, away: away_of(i.to_f32() * ROW - s.sight.y) })
     }
-    (out, (first, end))
+    Glance { spotted, rows, lists }
+}
+
+/// Looks as the app does.
+priv fn peek(mut s: State) {
+    let g = glance(s)
+    look(mut s, g.spotted.clone(), .Some(g.rows), .Some(g.lists))
 }
 
 priv fn away_of(y: f32) -> f32 {
@@ -50,8 +63,7 @@ priv fn away_of(y: f32) -> f32 {
 
 /// One round of the window, in the order in which the app does it. The outside brings `most`.
 priv fn turn(mut s: State, mut w: Wall, most: u64) {
-    let (spotted, rows) = glance(s)
-    look(mut s, spotted, .Some(rows))
+    peek(mut s)
     for i in std.mem.take(mut s.covers.retired) { w.used.retain { u => u != i } }
     for e in std.mem.take(mut s.outbox) { if e is .LoadCovers(o) { w.order = o.clone() } }
     if w.order.hurried { return }
@@ -70,11 +82,10 @@ priv fn turn(mut s: State, mut w: Wall, most: u64) {
 }
 
 priv fn is_all_there(s: State) -> bool {
-    let (spotted, _) = glance(s)
     let playing = if s.player.track is .Some(t) {
         t.art.is_empty() || s.covers.has(core.music.Art { url: t.art.clone() })
     } else { true }
-    playing && spotted.all({ p => p.away != 0.0 || s.covers.has(p.art) })
+    playing && glance(s).spotted.all({ p => p.away != 0.0 || s.covers.has(p.art) })
 }
 
 priv fn long(songs: u64, name: str = "") -> State {
@@ -153,6 +164,20 @@ test "a window with less room than we think gets what is in sight first, and is 
     }
 }
 
+test "covers further on never keep those in sight out of a window with little room" {
+    let s = long(1_379)
+    s.library = [core.music.Collection { uri: "$i", title: "", art: "list $i" } for i in 0..168]
+    let w = Wall { room: 100 }
+    for i in 0..30u64 {
+        see(mut s, Sight { y: (i * 397).to_f32(), side_y: (i * 200).to_f32(), ..s.sight })
+        s.now_ms += 5_000
+        turn(mut s, mut w, 300)
+        s.now_ms += 5_000
+        turn(mut s, mut w, 300)
+        assert is_all_there(s)
+    }
+}
+
 test "what is in sight comes first, then what lies ahead, and what was passed is dropped" {
     let s = long(1_000)
     let w = Wall {}
@@ -207,14 +232,13 @@ test "a fling fetches nothing until it rests, and the window wakes for that" {
 
 test "nothing is asked for twice while nothing changes" {
     let s = long(100)
-    let (spotted, rows) = glance(s)
-    look(mut s, spotted.clone(), .Some(rows))
+    peek(mut s)
     s.outbox = []
-    look(mut s, spotted.clone(), .Some(rows))
+    peek(mut s)
     assert s.outbox.is_empty()
     // One that comes in is no reason to ask for the others again.
     s.covers.hang(core.music.Art { url: "playing" }, 1, 0)
-    look(mut s, spotted.clone(), .Some(rows))
+    peek(mut s)
     assert s.outbox.is_empty()
 }
 

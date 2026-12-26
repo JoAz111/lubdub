@@ -1,0 +1,107 @@
+/// The alarm for slow frames. It counts instead of taking the time, so it says the same on every
+/// run and on a busy machine. A limit is about a tenth above what was counted when it was set. If a
+/// change needs more, find out why before raising one.
+namespace app.view
+
+/// The page of a list in an account of which every part is `n` long.
+priv fn large(n: u64) -> core.state.State {
+    let s = core.state.State {
+        sound: .Ready,
+        account: .SignedIn,
+        visit: 1,
+        load: .Ready,
+        sight: core.state.Sight { h: 760.0 },
+    }
+    s.page = .List { list: core.music.Collection { uri: "spotify:playlist:0", title: "Long" } }
+    let likes: Set<str> = Set.new()
+    for i in 0..n {
+        let by = core.music.Link { uri: "spotify:artist:$i", name: "Artist $i" }
+        let uri = "spotify:track:$i"
+        likes.insert(uri.clone())
+        s.tracks.push(core.music.Track {
+            uri,
+            title: "Song $i",
+            artists: [by.clone()],
+            album: core.music.Link { uri: "spotify:album:$i", name: "Album $i" },
+            duration_ms: 200_000,
+        })
+        s.library.push(core.music.Collection {
+            uri: "spotify:playlist:$i",
+            title: "List $i",
+            by: [by.clone()],
+        })
+    }
+    s.likes = .Some(likes)
+    s.player.track = .Some(s.tracks[0].clone())
+    // The last one, so that whoever looks for it passes all others.
+    s.player.context = "spotify:playlist:${n - 1}"
+    s
+}
+
+/// Draws a page with a long list. Traps when that takes more than it may.
+@budget(max_steps: 12_400_000, max_heap_allocs: 215, max_buffer_copies: 34)
+priv fn draw_list(s: core.state.State, mut w: ui.Scene<core.state.Msg>, mut sh: ui.FakeShell) {
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// Draws the first page, or the large cover, which takes less.
+@budget(max_steps: 6_800_000, max_heap_allocs: 123, max_buffer_copies: 16)
+priv fn draw_home(s: core.state.State, mut w: ui.Scene<core.state.Msg>, mut sh: ui.FakeShell) {
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn hold_cheap(s: core.state.State) {
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    // The first ones make room for all that follow.
+    for _ in 0..3 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    // Without this, nothing would be drawn, and nothing would cost nothing.
+    w.invalidate()
+    let before = std.perf.heap_allocs()
+    if s.page is .Home { draw_home(s, mut w, mut sh) } else { draw_list(s, mut w, mut sh) }
+    assert std.perf.heap_allocs() > before
+}
+
+test "a frame costs no more in a library of ten thousand than in one of a hundred" {
+    for n in [100u64, 10_000] {
+        let s = large(n)
+        hold_cheap(s)
+        s.shows_queue = true
+        hold_cheap(s)
+    }
+}
+
+test "a frame of the first page and of the large cover is cheap" {
+    let (s, _) = house()
+    hold_cheap(s)
+    s.shows_stage = true
+    hold_cheap(s)
+}
+
+test "the sidebar describes only what is in sight, from top to end" {
+    let s = large(1_500)
+    let bottom = app.look.APART + 1_500.0 * app.look.ROW_H
+    for y in [0.0f32, 3_000.0, 40_000.0, bottom - 500.0] {
+        s.sight.side_y = y
+        let (first, end) = lists_in_sight(s)
+        assert end - first <= 40
+        assert app.look.APART + first.to_f32() * app.look.ROW_H <= std.num.max(y, app.look.APART)
+        assert end == 1_500 || app.look.APART + end.to_f32() * app.look.ROW_H >= y + 760.0
+        let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        // The gaps keep every row in its place.
+        let a = w.rect_of(lists_id().index(first)) ?? ui.Rect.zero()
+        let b = w.rect_of(lists_id().index(end - 1)) ?? ui.Rect.zero()
+        assert a.h > 0.0
+        assert std.f32.abs(b.y - a.y - (end - 1 - first).to_f32() * app.look.ROW_H) < 1.0
+        let lists = w.rect_of(lists_id()) ?? ui.Rect.zero()
+        let want = lists.y + app.look.APART + first.to_f32() * app.look.ROW_H
+        assert std.f32.abs(a.y - want) < 1.0
+    }
+    s.library.truncate(3)
+    assert lists_in_sight(s) == (0, 3)
+}
