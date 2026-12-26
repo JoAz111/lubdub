@@ -21,7 +21,7 @@ pub fn tell(mut s: State) {
     if is_known(s.told, now, s.now_ms) { return }
     let before = if s.told is .Some(t) { t.track.art.clone() } else { "" }
     if now is .Some(n) && n.track.art != before && !n.track.art.is_empty() {
-        send(mut s, .LoadCover { art: core.music.Art { url: n.track.art.clone(), size: .Panel } })
+        s.covers.panel = .Some(core.music.Art { url: n.track.art.clone(), size: .Panel })
     }
     s.told = now.clone()
     send(mut s, .Show { shown: now })

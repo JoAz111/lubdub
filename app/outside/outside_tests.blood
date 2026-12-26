@@ -11,17 +11,17 @@ pub layer app.panel.Panel.Silent: app.panel.Panel {
 priv fn crowd(
     desk: app.link.Desk,
     library: app.library.Desk,
-    wanted: std.sync.Channel<core.music.Art>,
+    covers: app.line.Line,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
 ) -> Vec<core.state.News> needs { app.panel.Panel, ui.desktop.Host } {
     let told: Vec<core.state.News> = []
     let thing = core.music.Thing.Song(core.music.Track { uri: "spotify:track:a" })
-    let art = core.music.Art { url: "a" }
-    provide { Outside.Live(desk, library, wanted, box, bell) } {
+    let order = core.state.Order { line: [core.music.Art { url: "a" }] }
+    provide { Outside.Live(desk, library, covers, box, bell) } {
         for _ in 0..200 {
             if Outside.ask(.Keep { thing: thing.clone(), on: true }, 0) is .Some(n) { told.push(n) }
-            if Outside.ask(.LoadCover { art: art.clone() }, 0) is .Some(n) { told.push(n) }
+            if Outside.ask(.LoadCovers(order.clone()), 0) is .Some(n) { told.push(n) }
             // No page, so no browser opens.
             if Outside.ask(.OpenPage { url: "nowhere" }, 0) is .Some(n) { told.push(n) }
         }
@@ -41,15 +41,14 @@ test "the window never waits, even when every queue and its own box are full" {
         defer desk.release()
         let library = app.library.Desk.open()
         defer library.release()
-        let wanted = std.sync.Channel.new<core.music.Art>(1)
-        defer std.sync.Channel.release(move wanted)
+        let covers = app.line.Line.new()
+        defer covers.release()
         let box = std.sync.Channel.new<Parcel>(1)
         defer std.sync.Channel.release(move box)
         assert box.try_send(.News(.Sound(.Ready))).is_ok()
-        let told = crowd(desk, library, wanted, box, bell)
+        let told = crowd(desk, library, covers, box, bell)
         // Whatever found no room is told at once, and not one of them is lost.
         assert told.count({ n => n is .NotKept { .. } }) == 200 - 64
-        assert told.count({ n => n is .NoCover { .. } }) == 200 - 1
         assert told.count({ n => n is .Trouble(.NoBrowser) }) == 200
     }
 }

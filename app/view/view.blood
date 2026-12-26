@@ -46,6 +46,7 @@ priv fn side_item(
     c: core.music.Collection,
     i: u64,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
     let on = c.uri == s.open()
     let paper = app.look.color(app.look.INK)
@@ -65,7 +66,7 @@ priv fn side_item(
             ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0, pad: ui.Insets.xy(8.0, 0.0) },
         ) { mut v =>
             if c.uri == core.music.LIKED { heart(mut v, 34.0, app.look.RADIUS_SMALL) } else {
-                cover(mut v, s, "art", c.art, 34.0, app.look.RADIUS_SMALL)
+                cover(mut v, s, "art", c.art, "", 34.0, app.look.RADIUS_SMALL, mut places)
             }
             let playing = s.plays(c.uri) && s.player.is_playing()
             line(
@@ -127,7 +128,7 @@ priv fn side_heading(mut v: ui.View<core.state.Msg>, text: str) {
     v.row(text, ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v => v.text("t", text, st) }
 }
 
-priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     v.col("side", ui.Box { w: .Fixed(app.look.SIDEBAR_W), h: .Fill, style: ground }) { mut v =>
         // Beside the window's own buttons, where no cover can ever scroll below it.
@@ -165,7 +166,7 @@ priv fn sidebar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
                         .Liked | .Playlist => {}
                     }
                 }
-                side_item(s, c, i, mut v)
+                side_item(s, c, i, mut v, mut places)
             }
         }
         account(s, mut v)
@@ -203,6 +204,20 @@ pub fn rows_id(s: core.state.State) -> ui.Id {
     ui.key("window").child("root").child("top").child("page").child(rows_key(s))
 }
 
+/// The lists in the sidebar, which scroll too.
+pub fn lists_id() -> ui.Id {
+    ui.key("window").child("root").child("top").child("side").child("lists")
+}
+
+/// The songs in sight, when each has its own cover and not all of them are described.
+pub fn rows_in_sight(s: core.state.State) -> Option<(u64, u64)> {
+    let .List { list } = s.page else { return .None }
+    if s.has_cards() || list.kind() is .Album { return .None }
+    let seen = (std.num.max(s.sight.h, 0.0) / app.look.ROW_H).to_u64() + 1
+    let row = (std.num.max(s.sight.y - ROWS_TOP, 0.0) / app.look.ROW_H).to_u64()
+    .Some((row, row + seen))
+}
+
 /// How long a list takes: `46 min`, or `3 h 20 min`.
 priv fn span(ms: u64) -> str {
     let minutes = ms / 60_000
@@ -226,12 +241,13 @@ priv fn hero(
     c: core.music.Collection,
     width: f32,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
     let side = HERO_H
     let room = width - side - 24.0
     v.row("hero", ui.Box { w: .Fixed(width), h: .Fixed(side), align: .End, gap: 24.0 }) { mut v =>
         if c.uri == core.music.LIKED { heart(mut v, side, app.look.RADIUS) } else {
-            cover(mut v, s, "art", c.poster, side, app.look.RADIUS)
+            cover(mut v, s, "art", c.poster, c.art, side, app.look.RADIUS, mut places)
         }
         v.col("words", ui.Box { w: .Fixed(room), gap: 6.0 }) { mut v =>
             line(mut v, "title", c.title, room, font(40.0, app.look.BOLD), app.look.INK)
@@ -279,7 +295,13 @@ priv fn length(mut v: ui.View<core.state.Msg>, ms: u64) {
     v.text_box("time", core.music.clock(ms), .Fixed(48.0), .Hug, st)
 }
 
-priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn track_row(
+    s: core.state.State,
+    i: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     let t = s.tracks[i]
     let now = if s.player.track is .Some(p) { p.uri == t.uri } else { false }
     let paper = app.look.color(app.look.INK)
@@ -305,7 +327,7 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
             ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0) },
         ) { mut v =>
             if in_album { number(mut v, i + 1) } else {
-                cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+                cover(mut v, s, "art", t.art, "", 40.0, app.look.RADIUS_SMALL, mut places)
             }
             v.col("names", ui.Box { w: .Fixed(title_w), gap: 2.0 }) { mut v =>
                 line(
@@ -329,7 +351,7 @@ priv fn track_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.s
     }
 }
 
-priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
     let width = v.vp().w - app.look.SIDEBAR_W
     let inner = width - app.look.GAP * 2.0
     v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -342,10 +364,10 @@ priv fn page(s: core.state.State, mut v: ui.View<core.state.Msg>) {
             return
         }
         match s.page {
-            .Home => home_page(s, inner, mut v)
-            .Now => now_page(s, inner, mut v)
-            .Search => search_page(s, inner, mut v)
-            .List { list } => list_page(s, list, inner, mut v)
+            .Home => home_page(s, inner, mut v, mut places)
+            .Now => now_page(s, inner, mut v, mut places)
+            .Search => search_page(s, inner, mut v, mut places)
+            .List { list } => list_page(s, list, inner, mut v, mut places)
         }
     }
 }
@@ -364,21 +386,22 @@ priv fn list_page(
     c: core.music.Collection,
     inner: f32,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
-    glow(app.look.color(s.covers.of(c.poster, .Large).tint), mut v)
+    glow(app.look.color(s.covers.of(c.poster, .Large, c.art).tint), mut v)
     v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
-        hero(s, c, inner, mut v)
-        if s.has_cards() { found(s, inner, mut v) } else {
+        hero(s, c, inner, mut v, mut places)
+        if s.has_cards() { found(s, inner, mut v, mut places) } else {
             v.spacer("gap", .Fill, .Fixed(HERO_GAP))
             let (first, end) = in_sight(s)
             if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * app.look.ROW_H)) }
-            for i in first..end { track_row(s, i, inner, mut v) }
+            for i in first..end { track_row(s, i, inner, mut v, mut places) }
             if end < s.tracks.len() {
                 v.spacer("below", .Fill, .Fixed((s.tracks.len() - end).to_f32() * app.look.ROW_H))
             }
             if !s.more && c.by.len() > 0 {
                 let title = "More by ${c.by[0].name}"
-                cards(s, title, s.albums, .None, MANY, inner, mut v)
+                cards(s, title, s.albums, .None, MANY, inner, mut v, mut places)
             }
         }
         if list_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
@@ -410,7 +433,7 @@ priv fn quality(p: core.player.Player, mut v: ui.View<core.state.Msg>) {
     v.text("quality", name, st)
 }
 
-priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.SIDEBAR)) })
     let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
     let p = s.player
@@ -425,7 +448,7 @@ priv fn bar(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         ) { mut v =>
             v.row("song", ui.Box { w: .Fixed(wing), align: .Center, gap: 12.0 }) { mut v =>
                 let .Some(t) = p.track else { return }
-                cover(mut v, s, "art", t.art, 54.0, app.look.RADIUS_SMALL)
+                cover(mut v, s, "art", t.art, "", 54.0, app.look.RADIUS_SMALL, mut places)
                 v.col("names", ui.Box { w: .Fixed(names_w), gap: 3.0 }) { mut v =>
                     // As everywhere, the song leads to its album.
                     links(
@@ -545,14 +568,17 @@ priv fn seek(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
     }
 }
 
-pub fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+/// Draws the window. Gives back where its covers are.
+pub fn describe(s: core.state.State, mut v: ui.View<core.state.Msg>) -> Places {
+    let places = Places {}
     v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        whole(s, mut v)
+        whole(s, mut v, mut places)
         menu(s, mut v)
     }
+    places
 }
 
-priv fn whole(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+priv fn whole(s: core.state.State, mut v: ui.View<core.state.Msg>, mut places: Places) {
     let ground = v.style(ui.Style { bg: .Some(app.look.color(app.look.GROUND)) })
     v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         let cmd = ui.Mods { cmd: true }
@@ -567,9 +593,9 @@ priv fn whole(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         v.key(.Up, cmd, .Volume { percent: core.player.percent(volume + 5) })
         v.key(.Down, cmd, .Volume { percent: core.player.percent(volume.saturating_sub(5)) })
         v.row("top", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            sidebar(s, mut v)
-            page(s, mut v)
+            sidebar(s, mut v, mut places)
+            page(s, mut v, mut places)
         }
-        bar(s, mut v)
+        bar(s, mut v, mut places)
     }
 }

@@ -131,45 +131,6 @@ test "nothing repeats while nothing plays" {
     assert s.rest_ms() == .Some(700)
 }
 
-/// The covers asked for since the last look.
-priv fn asked(mut s: State) -> Vec<core.music.Art> {
-    look(mut s, (0, 0))
-    let out: Vec<core.music.Art> = []
-    for e in std.mem.take(mut s.outbox) { if e is .LoadCover { art } { out.push(art.clone()) } }
-    out
-}
-
-test "each cover is asked for once, and a few at a time" {
-    let s = State { library: [list("a"), list("a")] }
-    assert asked(mut s).len() == 1 && asked(mut s).is_empty()
-    for i in 0..200u64 { s.library.push(list("$i")) }
-    let first = asked(mut s)
-    assert first.len() < 50 && asked(mut s).is_empty()
-    // Each that ends, well or not, makes room for one more.
-    s.covers.hang(first[0], 7, 0)
-    receive(mut s, .NoCover { art: first[1].clone() })
-    receive(mut s, .NoCover { art: first[1].clone() })
-    assert asked(mut s).len() == 2
-    assert s.covers.of(first[0].url, .Small).image == 7
-}
-
-test "covers out of sight are given back when there are too many" {
-    let s = State {}
-    let image: u32 = 0
-    for page in 0..40u64 {
-        s.library = []
-        for i in 0..30u64 { s.library.push(list("$page-$i")) }
-        for art in asked(mut s) {
-            image += 1
-            s.covers.hang(art, image, 0)
-        }
-        assert s.covers.is_sound()
-    }
-    // The oldest went, and what is in sight stayed.
-    assert s.covers.retired.len() >= 200 && s.covers.retired[0] <= 200
-    assert s.covers.of("art of 39-0", .Small).image != 0
-}
-
 test "a long list arrives in parts, and a gap adds nothing" {
     let s = State { library: [list("one")] }
     update(mut s, .Open { uri: "one" })
@@ -379,15 +340,6 @@ test "a menu in the queue or in a list closes when another song moves to its pla
     assert s.menu.is_none()
 }
 
-test "of the largest covers, only a few are kept" {
-    let s = State { page: .Now }
-    for i in 0..20u32 {
-        s.player.track = .Some(core.music.Track { uri: "$i", large: "large $i" })
-        for art in asked(mut s) { s.covers.hang(art, i + 1, 0) }
-    }
-    assert s.covers.retired.len() == 16 && s.covers.of("large 19", .Huge).image == 20
-}
-
 test "a menu stays with its song, and leads to the album, the artists and a link" {
     let s = playing()
     let ada = core.music.Link { uri: "spotify:artist:ada", name: "Ada" }
@@ -478,7 +430,9 @@ test "whatever arrives in whatever order, the state stays sound" {
             // What the window reads in every frame.
             let _ = (s.position(), s.rest_ms())
             if t.pick(4) == 0 { s.outbox = [] }
-            look(mut s, (t.pick(9), t.pick(9)))
+            let away = t.pick(4_000).to_f32() - 2_000.0
+            let art = core.music.Art { url: "${t.pick(400)}" }
+            look(mut s, [Spotted { art, strip: .Side, away }], .Some((t.pick(9), t.pick(9))))
             sound = sound && s.is_sound()
         }
         sound

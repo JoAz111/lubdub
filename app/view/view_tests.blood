@@ -1,5 +1,8 @@
 namespace app.view
 
+/// The window as the app draws it, for tests that need not know where the covers are.
+priv fn draw(s: core.state.State, mut v: ui.View<core.state.Msg>) { let _ = describe(s, mut v) }
+
 priv fn on(
     mut s: core.state.State,
     move msg: core.state.Msg,
@@ -235,7 +238,7 @@ test "the way back is beside the page and never over a cover" {
 
 test "white text can be read on the color of every cover" {
     for i in 0..9u64 {
-        let tint = app.look.tint(app.demo.paint("demo:$i"))
+        let tint = app.look.tint(app.demo.paint("demo:$i", 108))
         assert ui.tokens.meets_aa(0xffffff, tint)
     }
     let white: Vec<u8> = Vec.filled(4_000, 255)

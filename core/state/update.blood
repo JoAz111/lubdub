@@ -140,7 +140,10 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
             s.asks_id = false
             if s.account is .Browser { send(mut s, .StopSignIn) }
         }
-        .SignOut => if s.account is .SignedIn { send(mut s, .SignOut) }
+        .SignOut => if s.account is .SignedIn {
+            send(mut s, .SignOut)
+            s.covers.forget()
+        }
     }
 }
 

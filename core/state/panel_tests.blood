@@ -17,10 +17,10 @@ priv fn with_cover() -> State {
 test "the system is told once, and again only when its own clock would be wrong" {
     let s = with_cover()
     tell(mut s)
-    assert s.outbox.len() == 2
-    assert s.outbox[0] == .LoadCover {
-        art: core.music.Art { url: "https://a/1", size: .Panel }
-    }
+    assert s.outbox.len() == 1
+    look(mut s, [], .None)
+    assert s.outbox.len() == 2 && s.outbox[1] is .LoadCovers(o)
+        && o.line[0] == core.music.Art { url: "https://a/1", size: .Panel }
     s.outbox = []
     // Nothing but time passes.
     for _ in 0..50 {

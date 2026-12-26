@@ -1,9 +1,15 @@
-/// Fetches covers. It uses the system's own `curl`, whose encryption is audited and kept up to
-/// date. Blood's is not audited yet.
+/// Fetches covers, and turns them into pixels. It uses the system's own `curl`, whose encryption
+/// is audited and kept up to date. Blood's is not audited yet.
 namespace app.covers
 
-priv const COVER_MAX: u64 = 4 * 1024 * 1024
-priv const PATIENCE_S: u64 = 20
+priv const TOGETHER: u64 = app.line.BATCH_MAX
+/// A cover takes a fraction of a second, so this is for a network that is hardly there.
+priv const PATIENCE_S: u64 = 15
+priv const CONNECT_S: u64 = 5
+/// How often a fetcher looks whether the window is still there.
+priv const LOOK_NS: u64 = 200_000_000
+/// The disk is tidied up after so many new covers.
+priv const SWEEP_AFTER: u64 = 200
 
 /// The address comes from outside, and only ever leads to a web server.
 pub fn is_safe(url: str) -> bool {
@@ -12,42 +18,221 @@ pub fn is_safe(url: str) -> bool {
     true
 }
 
-/// `.None` when there is no such picture, or nothing that is one.
-priv fn fetch(url: str, side: u32) -> Option<image.Image> needs { std.sys.Process } {
-    if !is_safe(url) { return .None }
-    let c = app.platform.command("curl", [
-        "--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--retry", "2",
-        "--max-time", "$PATIENCE_S", "--url", url.clone(),
-    ])
-    c.stderr = .Null
-    let got = (try std.sys.run_bytes(c, COVER_MAX)).ok()?
-    if !(got.status is .Code { code: 0 }) || got.truncated { return .None }
-    let whole = (try image.decode(got.stdout, image.Caps.default())).ok()?
-    (try shrink(move whole, side)).ok()
+/// Brings files from the web. Every one of `errands` is reported to `line`, as soon as it ended.
+pub shareable service Courier {
+    fn bring(line: app.line.Line, errands: Vec<app.line.Errand>)
+}
+
+pub layer Courier.Curl: Courier needs { std.sys.Process } {
+    fn bring(line: app.line.Line, errands: Vec<app.line.Errand>) {
+        let ended = std.Set.new<u64>()
+        for at in carry(line, errands) { let _ = ended.insert(at) }
+        // Whatever `curl` did not speak of did not arrive.
+        for i in 0..errands.len() {
+            if !ended.contains(i) { line.land(errands[i].clone(), .Failed) }
+        }
+    }
+}
+
+/// What `curl` reads from its standard input, where no line is too long and nobody else looks.
+/// All transfers share their connections.
+pub fn config(errands: Vec<app.line.Errand>) -> str {
+    let out = "silent\nparallel\nparallel-max = $TOGETHER\nfail\ngloboff\nproto = \"=https\"\n"
+    out.push("connect-timeout = $CONNECT_S\nmax-time = $PATIENCE_S\n")
+    out.push("max-filesize = ${app.prints.COVER_MAX}\n")
+    out.push("write-out = \"%{urlnum} %{exitcode} %{http_code}\\n\"\n")
+    for e in errands {
+        out.push("url = ${app.quoted(e.url)}\noutput = ${app.quoted(e.file)}\n")
+    }
+    out
+}
+
+/// One line that `curl` printed: which transfer ended, and how.
+pub fn read_end(text: str) -> Option<(u64, app.line.Landing)> {
+    let parts = text.trim().split(" ")
+    if parts.len() != 3 { return .None }
+    let how: app.line.Landing = match (parts[1], parts[2]) {
+        ("0", "200") => .Here
+        (_, "404") | (_, "410") => .Gone
+        _ => .Failed
+    }
+    let at: Option<u64> = try std.num.parse_u64(parts[0])
+    .Some((at?, how))
+}
+
+/// Runs one `curl` for all, and reports each that ended. Gives back which ones did.
+priv fn carry(
+    line: app.line.Line,
+    errands: Vec<app.line.Errand>,
+) -> Vec<u64> needs { std.sys.Process } {
+    let out: Vec<u64> = []
+    // `--disable` leaves out the listener's own settings for `curl`.
+    let c = app.platform.command("curl", ["--disable", "--config", "-"])
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false,
+    }) catch { std.sys.IoError { .. } => return out }
+    defer std.sys.IoChild.abort(move child)
+    if (try child.write_all(config(errands))).is_err() { return out }
+    child.close_stdin()
+    let text = std.bytes.Bytes.new()
+    // Ends: with `curl`, which has its own limits, or with the window.
+    loop {
+        match try child.read_stdout_within(mut text, LOOK_NS) {
+            .Ok(0) => break
+            .Ok(_) => {}
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+        if line.is_closed() { break }
+        let whole = std.text.from_utf8_lossy(text)
+        let lines = whole.split("\n")
+        // The last part has not ended yet.
+        for i in out.len()..lines.len() - 1 {
+            let .Some((at, how)) = read_end(lines[i]) else { return out }
+            if at >= errands.len() { return out }
+            line.land(errands[at].clone(), how)
+            out.push(at)
+        }
+    }
+    out
 }
 
 /// The whole picture, no side longer than `side`. A smaller picture stays as it is. `Hamming` is
 /// sharper than `Box`, and takes under half the time of `Lanczos`.
-pub fn shrink(move i: image.Image, side: u32) -> image.Image fails { image.Error } {
+pub fn shrink(i: image.Image, side: u32) -> image.Image fails { image.Error } {
     let longer = std.num.max(i.w, i.h)
-    if longer <= side { return i }
+    if longer <= side { return i.clone() }
     let (w, h) = (std.num.max(i.w * side / longer, 1), std.num.max(i.h * side / longer, 1))
     image.resample(i, w, h, .Hamming)?
 }
 
-/// Fetches one after the other until the list closes.
-pub fn run(wanted: std.sync.Channel<core.music.Art>) needs { app.Mail, std.sys.Process } {
-    // Ends: when the window closes the list.
-    loop {
-        let art = wanted.recv() catch { std.sync.ChannelClosed => break }
-        // What is still waiting would only hold up the end.
-        if wanted.is_closed() { break }
-        match fetch(art.url, art.size.pixels().to_u32()) {
-            .Some(i) => {
+/// Hands `whole` to the window in every size that waits for it.
+priv fn show(line: app.line.Line, url: str, whole: image.Image) needs { app.Mail } {
+    let waiting = line.done(url)
+    for art in waiting {
+        match try shrink(whole, art.size.pixels().to_u32()) {
+            .Ok(i) => {
                 let (w, h) = (i.w, i.h)
-                app.Mail.post(.Picture { art, w, h, pixels: i.pixels })
+                app.Mail.post(.Picture { art: art.clone(), w, h, pixels: i.pixels.clone() })
             }
-            .None => app.Mail.post(.News(.NoCover { art }))
+            .Err(_) => app.Mail.post(.News(.NoCover { art: art.clone(), gone: false }))
+        }
+    }
+}
+
+priv fn decode(bytes: [u8]) -> Option<image.Image> {
+    (try image.decode(bytes, image.Caps.default())).ok()
+}
+
+/// Looks for `url` on the disk. A broken file goes, so that it is fetched again.
+priv fn look(line: app.line.Line, prints: app.prints.Prints, url: str)
+    needs { app.Mail, app.prints.Disk }
+{
+    if prints.find(url) is .Some(bytes) {
+        if decode(bytes) is .Some(whole) {
+            show(line, url, whole)
+            line.looked(url, true)
+            return
+        }
+        prints.drop(url)
+    }
+    line.looked(url, false)
+}
+
+/// Takes in a download, and keeps it for the next time when it is a picture.
+priv fn take(
+    line: app.line.Line,
+    prints: app.prints.Prints,
+    errand: app.line.Errand,
+    how: app.line.Landing,
+) needs { app.Mail, app.prints.Disk } {
+    let url = errand.url
+    if how is .Here {
+        let got = (try std.sys.Fs.read_regular_bounded(errand.file, app.prints.COVER_MAX)).ok()
+        let bytes = got ?? std.bytes.Bytes.new()
+        let _ = app.prints.remove(errand.file)
+        if decode(bytes) is .Some(whole) {
+            show(line, url, whole)
+            let kept = prints.keep(url, bytes)
+            // Written for someone who signed out meanwhile.
+            if line.era() != errand.era { prints.drop(url) }
+            line.looked(url, kept)
+            return
+        }
+    }
+    let waiting = line.done(url)
+    for art in waiting {
+        app.Mail.post(.News(.NoCover { art: art.clone(), gone: how is .Gone }))
+    }
+    line.looked(url, false)
+}
+
+priv fn read_one(line: app.line.Line, prints: app.prints.Prints, next: app.line.Reading)
+    needs { app.Mail, app.prints.Disk }
+{
+    match next {
+        .Look { url } => look(line, prints, url)
+        .Take { errand, how } => take(line, prints, errand, how)
+    }
+}
+
+/// Turns files into pixels until the window closes.
+pub fn read(line: app.line.Line, prints: app.prints.Prints) needs { app.Mail, app.prints.Disk } {
+    // Ends: when the window closes the line.
+    loop {
+        let .Some(next) = line.next_reading() else { break }
+        read_one(line, prints, next)
+    }
+}
+
+/// Sends for `urls`, all in one go.
+priv fn bring(
+    line: app.line.Line,
+    prints: app.prints.Prints,
+    urls: Vec<str>,
+    later: bool,
+    mark: u64,
+) needs { Courier, std.sys.Fs } {
+    let era = line.era()
+    let errands: Vec<app.line.Errand> = []
+    for url in urls {
+        if later && prints.has(url) {
+            line.looked(url, true)
+            continue
+        }
+        let file = prints.landing(url, mark)
+        if file is .Some(at) && is_safe(url) {
+            errands.push(app.line.Errand { url: url.clone(), file: at, era })
+        } else {
+            // An address that leads nowhere never will. A full disk may have room again.
+            let how: app.line.Landing = if is_safe(url) { .Failed } else { .Gone }
+            line.land(app.line.Errand { url: url.clone(), file: "", era }, how)
+        }
+    }
+    if !errands.is_empty() { Courier.bring(line, errands) }
+}
+
+/// Downloads covers until the window closes, and keeps the disk tidy.
+pub fn fetch(line: app.line.Line, prints: app.prints.Prints)
+    needs { Courier, app.prints.Disk }
+{
+    // Tells our files from those of another Lubdub.
+    let mark = std.sys.Clock.wall().ns.to_u64()
+    let brought = SWEEP_AFTER
+    // Ends: when the window closes the line.
+    loop {
+        match line.next_fetching() {
+            .Some(.Bring { urls, later }) => {
+                bring(line, prints, urls, later, mark)
+                brought += urls.len()
+                if brought >= SWEEP_AFTER {
+                    prints.sweep()
+                    brought = 0
+                }
+            }
+            .Some(.Forget) => if !prints.clear() {
+                std.sys.Stdio.eprintln("lubdub: some covers could not be deleted")
+            }
+            .None => break
         }
     }
 }

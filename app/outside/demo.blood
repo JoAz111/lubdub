@@ -50,7 +50,6 @@ priv const INKS: [(u32, u32); 9] = [
     (0xffd166, 0xd1495b),
     (0x67b7ff, 0x14304f),
 ]
-pub const SIDE: u64 = 320
 
 pub struct Stage {
     player: core.player.Player
@@ -100,7 +99,8 @@ priv fn song(i: u64) -> core.music.Track {
         title: TITLES[i % 14].clone(),
         artists: [link("artist", band, BANDS[band])],
         album: link("album", band, RECORDS[band]),
-        art: "demo:${band + 3}",
+        // Each has its own, so that a long list has as many covers as a real one.
+        art: "demo:$i",
         duration_ms: 148_000 + i * 7919 % 140_000,
     }
 }
@@ -277,7 +277,7 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]
         .Keep { thing, on } => [.Kept { uri: thing.uri(), on }]
-        .Copy { .. } | .LoadCover { .. } | .OpenPage { .. } | .Show { .. } => []
+        .Copy { .. } | .LoadCovers(_) | .OpenPage { .. } | .Show { .. } => []
     }
 }
 
@@ -286,18 +286,21 @@ priv fn mix(a: u32, b: u32, shift: u32, t: u64) -> u8 {
     ((x * (1000 - t) + y * t) / 1000).to_u8()
 }
 
-/// An invented cover: a slope of two colors with a pale moon on it. Four bytes for each pixel.
-pub fn paint(url: str) -> Vec<u8> {
-    let n = number(url) % INKS.len
-    let (a, b) = INKS[n]
-    let out: Vec<u8> = Vec.with_capacity(SIDE * SIDE * 4)
-    let (cx, cy) = ((90 + n * 53 % 150).to_i64(), (100 + n * 37 % 120).to_i64())
-    let radius = (52 + n * 17 % 46).to_i64()
-    for y in 0..SIDE {
-        for x in 0..SIDE {
+/// An invented cover, `side` pixels wide: a slope of two colors with a pale moon on it. The moon
+/// is elsewhere on each. Four bytes for each pixel.
+pub fn paint(url: str, side: u64) -> Vec<u8> {
+    let n = number(url)
+    let ((a, _), (_, b)) = (INKS[n % INKS.len], INKS[(n + n / INKS.len) % INKS.len])
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+    // In parts of 320, whatever the size.
+    let (cx, cy) = (((90 + n * 53 % 150) * side / 320).to_i64(),
+        ((100 + n * 37 % 120) * side / 320).to_i64())
+    let radius = std.num.max((52 + n * 17 % 46) * side / 320, 1).to_i64()
+    for y in 0..side {
+        for x in 0..side {
             let (dx, dy) = (x.to_i64() - cx, y.to_i64() - cy)
             let far = dx * dx + dy * dy
-            let slope = (x + y) * 1000 / (SIDE * 2)
+            let slope = (x + y) * 1000 / (side * 2)
             // The moon runs against the slope, and its edge is two points soft.
             let inside = std.num.clamp((radius * radius - far) * 500 / radius, 0, 1000).to_u64()
             let t = (slope * (1000 - inside) + (1000 - slope) / 2 * inside) / 1000
@@ -324,9 +327,12 @@ pub layer app.Outside.Demo(now_ms: u64, count: u64): app.Outside
     defer drop(move all)
     fn ask(move effect: core.state.Effect, now_ms: u64) -> Option<core.state.News> {
         all.with_mutex { mut p =>
-            if effect is .LoadCover { art } {
-                let (w, h) = (SIDE.to_u32(), SIDE.to_u32())
-                p.out.push(.Picture { art: art.clone(), w, h, pixels: paint(art.url) })
+            if effect is .LoadCovers(order) {
+                for art in order.line {
+                    let side = art.size.pixels()
+                    let (w, h) = (side.to_u32(), side.to_u32())
+                    p.out.push(.Picture { art: art.clone(), w, h, pixels: paint(art.url, side) })
+                }
             }
             if effect is .Show { shown } { app.panel.Panel.show(shown) }
             for news in p.stage.answer(effect, now_ms) { p.out.push(.News(news.clone())) }

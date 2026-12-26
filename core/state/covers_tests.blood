@@ -1,0 +1,281 @@
+namespace core.state
+
+/// As Blood's window does it: so many images, and 0 for one that finds no room.
+priv struct Wall {
+    used: Vec<u32> = []
+    room: u64 = SLOTS
+    /// What the outside still has to do.
+    order: Order = Order {}
+    /// So many of all covers fail, in percent.
+    bad: u64 = 0
+    asked: u64 = 0
+}
+
+priv fn Wall.upload(mut w: Wall) -> u32 {
+    if w.used.len() >= w.room { return 0 }
+    for i in 1..SLOTS.to_u32() + 1 {
+        if !w.used.contains(i) {
+            w.used.push(i)
+            return i
+        }
+    }
+    0
+}
+
+priv const SCREEN: f32 = 760.0
+priv const ROW: f32 = 56.0
+
+/// What a window would report: a sidebar of which everything is described, and a page of which
+/// only the rows around the eye are.
+priv fn glance(s: State) -> (Vec<Spotted>, (u64, u64)) {
+    let out: Vec<Spotted> = []
+    for i in 0..s.library.len() {
+        let y = i.to_f32() * ROW - s.sight.side_y
+        let art = core.music.Art { url: s.library[i].art.clone() }
+        out.push(Spotted { art, strip: .Side, away: away_of(y) })
+    }
+    let first = (s.sight.y / ROW).to_u64()
+    let end = std.num.min(first + (SCREEN / ROW).to_u64() + 2, s.tracks.len())
+    for i in std.num.min(first, end)..end {
+        let art = core.music.Art { url: s.tracks[i].art.clone() }
+        out.push(Spotted { art, strip: .Page, away: away_of(i.to_f32() * ROW - s.sight.y) })
+    }
+    (out, (first, end))
+}
+
+priv fn away_of(y: f32) -> f32 {
+    if y >= SCREEN { return y - SCREEN + 1.0 }
+    if y + ROW <= 0.0 { y + ROW - 1.0 } else { 0.0 }
+}
+
+/// One round of the window, in the order in which the app does it. The outside brings `most`.
+priv fn turn(mut s: State, mut w: Wall, most: u64) {
+    let (spotted, rows) = glance(s)
+    look(mut s, spotted, .Some(rows))
+    for i in std.mem.take(mut s.covers.retired) { w.used.retain { u => u != i } }
+    for e in std.mem.take(mut s.outbox) { if e is .LoadCovers(o) { w.order = o.clone() } }
+    if w.order.hurried { return }
+    for _ in 0..most {
+        if w.order.line.is_empty() { break }
+        let art = w.order.line.remove(0) catch { std.NotFound => return }
+        w.asked += 1
+        if w.asked * 37 % 100 < w.bad {
+            receive(mut s, .NoCover { art, gone: false })
+            continue
+        }
+        if !s.covers.expects(art) { continue }
+        let image = w.upload()
+        if image == 0 { s.covers.refuse(art, s.now_ms) } else { s.covers.hang(art, image, 0) }
+    }
+}
+
+priv fn is_all_there(s: State) -> bool {
+    let (spotted, _) = glance(s)
+    let playing = if s.player.track is .Some(t) {
+        t.art.is_empty() || s.covers.has(core.music.Art { url: t.art.clone() })
+    } else { true }
+    playing && spotted.all({ p => p.away != 0.0 || s.covers.has(p.art) })
+}
+
+priv fn long(songs: u64, name: str = "") -> State {
+    let s = State { load: .Ready, sight: Sight { h: SCREEN }, now_ms: 10_000 }
+    s.player.track = .Some(core.music.Track { uri: "p", art: "playing" })
+    s.tracks = [core.music.Track { uri: "$i", art: "$name$i" } for i in 0..songs]
+    s
+}
+
+/// Scrolls the page to `y`, `after` milliseconds later.
+priv fn scroll(mut s: State, y: f32, after: u64) {
+    s.now_ms += after
+    see(mut s, Sight { y, ..s.sight })
+}
+
+test "after hundreds of covers, those in sight and the playing one still show" {
+    let s = long(0)
+    let w = Wall {}
+    for page in 0..40u64 {
+        s.tracks = [core.music.Track { uri: "$i", art: "$page-$i" } for i in 0..10u64]
+        turn(mut s, mut w, 300)
+        assert is_all_there(s) && w.used.len() <= KEPT_MAX
+    }
+}
+
+test "a cover that failed is tried again after longer and longer pauses, and not forever" {
+    let s = State { load: .Ready, sight: Sight { h: SCREEN }, now_ms: 10_000 }
+    let seen: Vec<Spotted> = [Spotted { art: core.music.Art { url: "a" }, strip: .Side, away: 0.0 }]
+    let pauses: Vec<u64> = []
+    let last = s.now_ms
+    for _ in 0..200 {
+        look(mut s, seen.clone(), .None)
+        for e in std.mem.take(mut s.outbox) {
+            if e is .LoadCovers(o) && o.line.len() > 0 {
+                pauses.push((s.now_ms - last) / 1_000)
+                last = s.now_ms
+                receive(mut s, .NoCover { art: o.line[0].clone(), gone: false })
+            }
+        }
+        s.now_ms += 1_000
+    }
+    assert pauses == [0u64, 2, 4, 8, 16]
+    // Out of sight and back: another chance.
+    look(mut s, [], .None)
+    s.outbox = []
+    look(mut s, seen.clone(), .None)
+    assert s.covers.expects(seen[0].art)
+    s.covers.hang(seen[0].art, 7, 0)
+    assert s.covers.of("a", .Small).image == 7
+}
+
+test "a cover that Spotify does not have is asked for only once" {
+    let s = State { sight: Sight { h: SCREEN } }
+    let seen: Vec<Spotted> = [Spotted { art: core.music.Art { url: "a" }, strip: .Side, away: 0.0 }]
+    look(mut s, seen.clone(), .None)
+    receive(mut s, .NoCover { art: seen[0].art.clone(), gone: true })
+    for _ in 0..50 {
+        s.now_ms += 60_000
+        look(mut s, [], .None)
+        look(mut s, seen.clone(), .None)
+        assert !s.covers.expects(seen[0].art) && s.rest_ms().is_none()
+    }
+}
+
+test "a window with less room than we think gets what is in sight first, and is asked again" {
+    let s = long(400)
+    let w = Wall { room: 60 }
+    for y in [0.0f32, 4_000.0, 9_000.0, 0.0] {
+        scroll(mut s, y, 5_000)
+        for _ in 0..40 {
+            turn(mut s, mut w, 300)
+            assert w.used.len() <= 60
+            s.now_ms += 1_000
+        }
+        assert is_all_there(s)
+    }
+}
+
+test "what is in sight comes first, then what lies ahead, and what was passed is dropped" {
+    let s = long(1_000)
+    let w = Wall {}
+    scroll(mut s, 20_000.0, 5_000)
+    turn(mut s, mut w, 0)
+    let first = (20_000.0f32 / ROW).to_u64()
+    let line = w.order.line.clone()
+    assert line[0].url == "playing" && line[1].url == "$first"
+    let seen = (SCREEN / ROW).to_u64() + 1
+    for i in 0..seen { assert line[1 + i].url == "${first + i}" }
+    // More below than above, since the page went down, and then the disk.
+    let below = line.count({ a => a.url != "playing" && number(a.url) > first + seen })
+    let above = line.count({ a => a.url != "playing" && number(a.url) < first })
+    assert below > above + 8 && above > 8
+    assert w.order.later.len() > 20 && w.order.later.len() <= LATER_MAX
+    assert w.order.later.all({ url => number(url) > first })
+    // Up again: the disk gets what is above, and the old line is gone.
+    scroll(mut s, 19_000.0, 1_000)
+    turn(mut s, mut w, 0)
+    assert w.order.later.all({ url => number(url) < first })
+    s.tracks = []
+    s.sight.y = 0.0
+    turn(mut s, mut w, 0)
+    assert w.order.line.len() == 1 && w.order.later.is_empty()
+}
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+test "a fling fetches nothing until it rests, and the window wakes for that" {
+    let s = long(10_000)
+    let w = Wall {}
+    turn(mut s, mut w, 300)
+    for i in 1..100u64 {
+        scroll(mut s, i.to_f32() * 300.0, 16)
+        turn(mut s, mut w, 300)
+        // The first step cannot be told from a jump.
+        assert i < 2 || w.order.hurried && w.order.later.is_empty()
+    }
+    assert w.asked < 100
+    let rest = s.rest_ms() ?? 0
+    assert rest > 0 && rest <= 120
+    s.now_ms += rest
+    turn(mut s, mut w, 300)
+    assert !w.order.hurried && is_all_there(s)
+    // Reading speed is no fling.
+    for i in 0..100u64 {
+        scroll(mut s, 29_700.0 + i.to_f32() * 25.0, 16)
+        turn(mut s, mut w, 300)
+        assert !w.order.hurried && is_all_there(s)
+    }
+}
+
+test "nothing is asked for twice while nothing changes" {
+    let s = long(100)
+    let (spotted, rows) = glance(s)
+    look(mut s, spotted.clone(), .Some(rows))
+    s.outbox = []
+    look(mut s, spotted.clone(), .Some(rows))
+    assert s.outbox.is_empty()
+    // One that comes in is no reason to ask for the others again.
+    s.covers.hang(core.music.Art { url: "playing" }, 1, 0)
+    look(mut s, spotted.clone(), .Some(rows))
+    assert s.outbox.is_empty()
+}
+
+test "until a cover is there, the same one in another size stands in for it" {
+    let s = long(0)
+    let small = core.music.Art { url: "playing" }
+    turn(mut s, mut Wall {}, 1)
+    let image = s.covers.of("playing", .Small).image
+    assert image != 0 && s.covers.has(small)
+    assert s.covers.of("playing", .Huge).image == image
+    assert s.covers.of("larger", .Large, "playing").image == image
+    assert s.covers.of("larger", .Large).image == 0
+}
+
+test "of the largest covers, only a few are kept" {
+    let s = State { page: .Now }
+    let w = Wall {}
+    for i in 0..20u32 {
+        s.player.track = .Some(core.music.Track { uri: "$i", large: "large $i" })
+        turn(mut s, mut w, 9)
+    }
+    turn(mut s, mut w, 9)
+    assert w.used.len() == 4 && s.covers.of("large 19", .Huge).image != 0
+}
+
+test "however the listener scrolls, the window has room, and all in sight is there in the end" {
+    verify.property(seed: 7, trials: 150) { mut t =>
+        let s = long(t.pick(2_000))
+        let w = Wall { room: if t.pick(4) == 0 { 100 } else { SLOTS }, bad: t.pick(40) }
+        s.library = [core.music.Collection { uri: "$i", title: "", art: "list $i" }
+            for i in 0..t.pick(300)]
+        let fits = true
+        for _ in 0..60 {
+            match t.pick(12) {
+                0 => {
+                    let page = t.pick(1_000)
+                    s.tracks = [core.music.Track { uri: "$i", art: "$page-$i" }
+                        for i in 0..t.pick(1_500)]
+                    see(mut s, Sight { y: 0.0, ..s.sight })
+                }
+                1 => {
+                    let side_y = t.pick(s.library.len() * 56 + 1).to_f32()
+                    see(mut s, Sight { side_y, ..s.sight })
+                }
+                n => {
+                    let most = s.tracks.len().to_f32() * ROW
+                    let by = (t.pick(2_000).to_f32() - 800.0) * if n > 8 { 10.0 } else { 1.0 }
+                    let y = std.num.max(std.num.min(s.sight.y + by, most - SCREEN), 0.0)
+                    see(mut s, Sight { y, ..s.sight })
+                }
+            }
+            s.now_ms += t.pick(200)
+            turn(mut s, mut w, t.pick(40))
+            fits = fits && w.used.len() <= std.num.min(w.room, KEPT_MAX) && s.covers.is_sound()
+        }
+        // At rest, with a network that works again.
+        w.bad = 0
+        for _ in 0..40 {
+            s.now_ms += 5_000
+            turn(mut s, mut w, 300)
+        }
+        fits && is_all_there(s)
+    }
+}

@@ -142,12 +142,6 @@ priv fn open_menu(mut s: State, spot: Spot) {
     if !deeds.is_empty() { s.menu = .Some(Menu { spot, about, deeds }) }
 }
 
-/// Takes in what the window can see. A menu whose button is gone has no place, so it closes.
-pub fn see(mut s: State, sight: Sight) {
-    s.sight = sight
-    if sight.menu.is_none() { s.menu = .None }
-}
-
 /// Closes the menu of a row that shows another song by now. Following the song would move the lines
 /// away under the pointer.
 priv fn check_menu(mut s: State) {

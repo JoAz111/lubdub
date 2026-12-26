@@ -47,18 +47,23 @@ priv fn home_hint(s: core.state.State) -> Option<str> {
     }
 }
 
-priv fn home_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn home_page(
+    s: core.state.State,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
         if !(s.account is .SignedIn) {
             say(mut v, "hello", "Sign in to see your music here.", app.look.MUTED)
             return
         }
-        cards(s, "Played last", s.albums, .None, 1, width, mut v)
+        cards(s, "Played last", s.albums, .None, 1, width, mut v, mut places)
         // A short time may be empty when a longer one is not.
         if s.load is .Ready {
             ranges(s, width, mut v)
-            cards(s, "Artists", s.artists, .None, 1, width, mut v)
-            some_songs(s, "Songs", 0, s.tracks.len(), width, mut v)
+            cards(s, "Artists", s.artists, .None, 1, width, mut v, mut places)
+            some_songs(s, "Songs", 0, s.tracks.len(), width, mut v, mut places)
         }
         if home_hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
         if is_forbidden(s) {

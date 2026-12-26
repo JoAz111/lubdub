@@ -1,0 +1,233 @@
+/// Who loads which cover next. The window leaves its newest [[core.state.Order]] here, and the
+/// threads in `covers.blood` take their work from it.
+///
+/// A cover goes this way: a reader looks for it on disk. If it is not there, a fetcher downloads it
+/// together with others, and then a reader takes the file.
+namespace app.line
+
+/// How many threads of each kind there are. A reader needs less than a millisecond for a cover.
+pub const READERS: u64 = 2
+pub const FETCHERS: u64 = 2
+/// How many covers one `curl` gets.
+pub const BATCH_MAX: u64 = 16
+
+/// How a download ended.
+@derive(Copy, Eq, Show) pub enum Landing { Here, Gone, Failed }
+
+/// A download, the file it goes to, and how many had signed out before it.
+@derive(Eq, Show) pub struct Errand { pub url: str, pub file: str, pub era: u64 = 0 }
+
+/// What a reader does next.
+@derive(Eq, Show)
+pub enum Reading {
+    /// Look on the disk.
+    Look { url: str }
+    /// Take in what was downloaded.
+    Take { errand: Errand, how: Landing }
+}
+
+/// What a fetcher does next.
+@derive(Eq, Show)
+pub enum Fetching {
+    /// Download these. When they are for `later`, some may be on the disk already.
+    Bring { urls: Vec<str>, later: bool }
+    /// Drop all covers from the disk: someone signed out.
+    Forget
+}
+
+priv struct Work {
+    order: core.state.Order = core.state.Order {}
+    /// With a reader right now.
+    reading: Vec<str> = []
+    /// Not on the disk, as a reader found.
+    absent: std.Set<str> = std.Set.new()
+    /// With a fetcher right now.
+    fetching: Vec<str> = []
+    landed: Vec<(Errand, Landing)> = []
+    /// Known to be on the disk.
+    stored: std.Set<str> = std.Set.new()
+    /// Counts the sign-outs. Whoever began before the last one may leave nothing behind.
+    era: u64 = 0
+    forgets: bool = false
+    closed: bool = false
+}
+
+/// More than this, and we look on the disk once more instead.
+priv const STORED_MAX: u64 = 20_000
+
+/// Linear through its fields, since threads share it.
+pub struct Line {
+    priv work: Mutex<Work>
+    /// One in here lets one thread look for work. A full one is enough for all of them.
+    priv readers: std.sync.Channel<u8>
+    priv fetchers: std.sync.Channel<u8>
+}
+
+pub fn Line.new() -> Line {
+    Line {
+        work: Mutex.new(Work {}),
+        readers: std.sync.Channel.new(READERS),
+        fetchers: std.sync.Channel.new(FETCHERS),
+    }
+}
+
+pub fn Line.release(move l: Line) {
+    let Line { work, readers, fetchers } = move l
+    let _ = Mutex.into_inner(move work)
+    std.sync.Channel.release(move readers)
+    std.sync.Channel.release(move fetchers)
+}
+
+/// A full channel wakes everyone already, and a closed one woke them for good.
+priv fn Line.wake(l: Line) {
+    for _ in 0..READERS { let _ = l.readers.try_send(0) }
+    for _ in 0..FETCHERS { let _ = l.fetchers.try_send(0) }
+}
+
+/// Takes the place of the order before. Never waits for the disk or the network.
+pub fn Line.put(l: Line, move order: core.state.Order) {
+    l.work.with { mut w =>
+        let urls = std.Set.with_capacity<str>(order.line.len() + order.later.len())
+        for a in order.line { urls.insert(a.url.clone()) }
+        for url in order.later { urls.insert(url.clone()) }
+        w.absent.retain { url => urls.contains(url) }
+        w.order = order
+    }
+    l.wake()
+}
+
+/// Someone signs out: nothing of theirs stays on the disk.
+pub fn Line.forget(l: Line) {
+    l.work.with { mut w =>
+        w.era += 1
+        w.forgets = true
+        w.order = core.state.Order {}
+        w.stored.clear()
+        w.absent.clear()
+    }
+    l.wake()
+}
+
+/// The window is gone. Everyone stops soon.
+pub fn Line.close(l: Line) {
+    l.work.with { mut w => w.closed = true }
+    l.readers.close()
+    l.fetchers.close()
+}
+
+pub fn Line.is_closed(l: Line) -> bool { l.work.with { mut w => w.closed } }
+
+pub fn Line.era(l: Line) -> u64 { l.work.with { mut w => w.era } }
+
+/// Whether a thread has it right now, or it was downloaded and waits for a reader.
+priv fn Work.is_busy(w: Work, url: str) -> bool {
+    w.reading.contains(url) || w.fetching.contains(url)
+        || w.landed.any({ l => l.0.url == url })
+}
+
+priv fn Work.next_reading(mut w: Work) -> Option<Reading> {
+    if w.closed || w.forgets { return .None }
+    if w.landed.try_remove(0) is .Some((errand, how)) {
+        w.reading.push(errand.url.clone())
+        return .Some(.Take { errand, how })
+    }
+    for art in w.order.line {
+        let url = art.url
+        if w.absent.contains(url) || w.is_busy(url) { continue }
+        w.reading.push(url.clone())
+        return .Some(.Look { url: url.clone() })
+    }
+    .None
+}
+
+/// Something to read, if there is any right now.
+pub fn Line.try_reading(l: Line) -> Option<Reading> { l.work.with { mut w => w.next_reading() } }
+
+/// Waits for something to read. `.None` once the window is gone.
+pub fn Line.next_reading(l: Line) -> Option<Reading> {
+    // Ends: when the window closes.
+    loop {
+        if l.try_reading() is .Some(r) { return .Some(r) }
+        let _ = l.readers.recv() catch { std.sync.ChannelClosed => return .None }
+    }
+}
+
+priv fn Work.next_fetching(mut w: Work) -> Option<Fetching> {
+    if w.forgets {
+        w.forgets = false
+        return .Some(.Forget)
+    }
+    if w.closed || w.order.hurried { return .None }
+    let urls: Vec<str> = []
+    // Whether every cover in the line was looked for on the disk.
+    let looked = true
+    for art in w.order.line {
+        if urls.len() >= BATCH_MAX { break }
+        let busy = w.is_busy(art.url)
+        if !w.absent.contains(art.url) { looked = looked && busy }
+        else if !busy && !urls.contains(art.url) { urls.push(art.url.clone()) }
+    }
+    if !urls.is_empty() {
+        for url in urls { w.fetching.push(url.clone()) }
+        return .Some(.Bring { urls, later: false })
+    }
+    // What is further away waits until nothing in the line does, and never takes both fetchers.
+    if !looked || !w.fetching.is_empty() { return .None }
+    for url in w.order.later {
+        if urls.len() >= BATCH_MAX { break }
+        // One that did not come has to be asked for anew.
+        if w.stored.contains(url) || w.absent.contains(url) || w.is_busy(url) { continue }
+        urls.push(url.clone())
+    }
+    if urls.is_empty() { return .None }
+    for url in urls { w.fetching.push(url.clone()) }
+    .Some(.Bring { urls, later: true })
+}
+
+/// Something to fetch, if there is any right now.
+pub fn Line.try_fetching(l: Line) -> Option<Fetching> { l.work.with { mut w => w.next_fetching() } }
+
+/// Waits for something to fetch. `.None` once the window is gone, but not before the covers of
+/// whoever signed out are.
+pub fn Line.next_fetching(l: Line) -> Option<Fetching> {
+    // Ends: when the window closes.
+    loop {
+        if l.try_fetching() is .Some(f) { return .Some(f) }
+        let _ = l.fetchers.recv() catch { std.sync.ChannelClosed => return .None }
+    }
+}
+
+/// `url` is on the disk, or it is not. Everyone who waits for it hears of it.
+pub fn Line.looked(l: Line, url: str, here: bool) {
+    l.work.with { mut w =>
+        w.reading.retain { u => u != url }
+        w.fetching.retain { u => u != url }
+        if here {
+            if w.stored.len() >= STORED_MAX { w.stored.clear() }
+            let _ = w.stored.insert(url.clone())
+            let _ = w.absent.remove(url)
+        } else {
+            let _ = w.absent.insert(url.clone())
+            let _ = w.stored.remove(url)
+        }
+    }
+    l.wake()
+}
+
+/// A download ended. A reader takes it from here.
+pub fn Line.land(l: Line, move errand: Errand, how: Landing) {
+    l.work.with { mut w =>
+        w.fetching.retain { u => u != errand.url }
+        w.landed.push((errand, how))
+    }
+    l.wake()
+}
+
+/// Takes `url` out of the line, in every size, since the window will hear of it now.
+pub fn Line.done(l: Line, url: str) -> Vec<core.music.Art> {
+    l.work.with { mut w =>
+        let all = w.order.line.filter { a => a.url == url }
+        w.order.line.retain { a => a.url != url }
+        all
+    }
+}

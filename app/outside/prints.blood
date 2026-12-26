@@ -1,0 +1,190 @@
+/// The covers on disk, as Spotify sent them, so that the next start has them at once.
+///
+/// Spotify allows an app to keep covers for a while when that makes it faster, and not for good
+/// (Developer Terms, IV.3). So they go after 30 days, or when there are too many, or with whoever
+/// signs out. Everything here can be fetched again, and a file that cannot be read counts as none.
+namespace app.prints
+
+pub struct Prints {
+    /// `.None` when the system did not say where files are kept.
+    priv at: Option<str>
+    /// How many bytes all of them may have together.
+    priv most: u64
+}
+
+/// About 2 500 covers. One takes 42 KB on average, and 175 at most, in a real library.
+pub const MOST: u64 = 100 * 1024 * 1024
+/// Larger than any cover.
+pub const COVER_MAX: u64 = 4 * 1024 * 1024
+priv const FILES_MAX: u64 = 20_000
+
+priv const S: i64 = 1_000_000_000
+priv const DAY_NS: i64 = 24 * 60 * 60 * S
+priv const KEEP_NS: i64 = 30 * DAY_NS
+/// A file that is used is marked at most this often.
+priv const MARK_NS: i64 = 60 * 60 * S
+
+/// Stands before each picture, and then ten digits: the second it was fetched.
+priv const HEAD: str = "lubdub 1 "
+priv const HEAD_LEN: u64 = 19
+/// Stands behind each picture: the checksum of all that is before it. The system may write the name
+/// of a file before what is in it, so a power cut can leave a torn one.
+priv const SEAL_LEN: u64 = 32
+
+/// What [[Prints.find]] needs, and what is used of the disk altogether.
+pub bundle Disk = { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+
+pub fn Prints.new(folders: Option<app.platform.Folders>, most: u64 = MOST) -> Prints {
+    Prints { at: if folders is .Some(f) { .Some(f.cache.clone()) } else { .None }, most }
+}
+
+/// The address comes from outside, so it is no name for a file.
+priv fn name_of(url: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(url)))
+}
+
+priv fn Prints.place(p: Prints, url: str) -> Option<str> {
+    .Some("${p.at.clone()?}/covers/${name_of(url)}")
+}
+
+pub fn Prints.has(p: Prints, url: str) -> bool needs { std.sys.Fs } {
+    if p.place(url) is .Some(path) { app.platform.is_there(path) } else { false }
+}
+
+/// The picture that came from `url`, unless it is too old. Marks it as used.
+pub fn Prints.find(p: Prints, url: str) -> Option<std.bytes.Bytes> needs { Disk } {
+    let path = p.place(url)?
+    let bytes = (try std.sys.Fs.read_regular_bounded(path, HEAD_LEN + COVER_MAX + SEAL_LEN)).ok()?
+    let now = std.sys.Clock.wall().ns
+    let fetched: Option<i64> = if is_whole(bytes) { fetched_at(bytes) } else { .None }
+    let is_good = if fetched is .Some(at) { at <= now && now - at <= KEEP_NS } else { false }
+    if !is_good {
+        p.drop(url)
+        return .None
+    }
+    let marked = (try std.sys.Fs.stat(path)).ok()?.modified.ns
+    // Whoever cannot be marked only goes a little earlier than others.
+    if now - marked > MARK_NS {
+        let value = std.time.Timestamp { ns: now }
+        try { std.sys.Fs.set_times(path, .Omit, .At { value })? } catch {
+            e => std.sys.Stdio.eprintln("lubdub: $e")
+        }
+    }
+    bytes.truncate(bytes.len() - SEAL_LEN)
+    bytes.consume(HEAD_LEN)
+    .Some(bytes)
+}
+
+/// Whether all of a file is there, as it was written.
+priv fn is_whole(bytes: [u8]) -> bool {
+    if bytes.len() < HEAD_LEN + SEAL_LEN { return false }
+    let end = bytes.len() - SEAL_LEN
+    let seal = std.crypto.sha256(bytes[0..end])
+    bytes[end..bytes.len()] == seal[0..SEAL_LEN]
+}
+
+/// When a file was fetched, in nanoseconds. `.None` when it is none of ours.
+priv fn fetched_at(bytes: std.bytes.Bytes) -> Option<i64> {
+    if bytes.len() < HEAD_LEN { return .None }
+    for i in 0..HEAD.len() { if bytes.byte(i) != HEAD.byte(i) { return .None } }
+    let seconds: i64 = 0
+    for i in HEAD.len()..HEAD_LEN {
+        let digit = bytes.byte(i)
+        if digit < '0' || digit > '9' { return .None }
+        seconds = seconds * 10 + (digit - '0').to_i64()
+    }
+    .Some(seconds * S)
+}
+
+priv fn head_of(seconds: u64) -> str {
+    let digits = "$seconds"
+    let out = HEAD.clone()
+    for _ in digits.len()..HEAD_LEN - HEAD.len() { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// Other programs never see half a file. A power cut may leave one, and [[Prints.find]] drops it:
+/// waiting for the disk would take longer than fetching the cover again.
+pub fn Prints.keep(p: Prints, url: str, picture: [u8]) -> bool needs { Disk } {
+    let .Some(path) = p.place(url) else { return false }
+    let .Some(at) = p.at else { return false }
+    if !app.platform.private_folder(at) { return false }
+    let seconds = (std.sys.Clock.wall().ns / S).to_u64()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(head_of(seconds))
+    bytes.push_bytes(picture)
+    let seal = std.crypto.sha256(bytes.view_of())
+    bytes.push_bytes(seal[0..SEAL_LEN])
+    if (try std.sys.Fs.make_dir_all("$at/covers")).is_err() { return false }
+    (try std.sys.Fs.write_atomic(path, bytes.into_vec())).is_ok()
+}
+
+pub fn Prints.drop(p: Prints, url: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if p.place(url) is .Some(path) { let _ = remove(path) }
+}
+
+/// Says whether the file is gone. One that was gone already is as good.
+pub fn remove(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => true
+        e => {
+            std.sys.Stdio.eprintln("lubdub: $e")
+            false
+        }
+    }
+}
+
+/// Drops what was not used for 30 days, and then the least recently used until the rest fits.
+/// Another Lubdub may do the same meanwhile.
+pub fn Prints.sweep(p: Prints) needs { Disk } {
+    let .Some(at) = p.at else { return }
+    let now = std.sys.Clock.wall().ns
+    let files: Vec<(i64, u64, str)> = []
+    let total: u64 = 0
+    for e in (try std.sys.Fs.list("$at/covers")).ok() ?? [] {
+        let path = "$at/covers/${e.name}"
+        let .Ok(st) = try std.sys.Fs.stat(path) else { continue }
+        let is_old = files.len() >= FILES_MAX || now - st.modified.ns > KEEP_NS
+        // One that will not go still takes its room.
+        if is_old && remove(path) { continue }
+        total += st.len
+        files.push((st.modified.ns, st.len, path))
+    }
+    files.sort_by_key { f => f.0 }
+    for (_, len, path) in files {
+        if total <= p.most { break }
+        if remove(path) { total -= len }
+    }
+    // What a crash left half done. Another Lubdub may still be writing the newer ones.
+    for e in (try std.sys.Fs.list("$at/fetched")).ok() ?? [] {
+        let path = "$at/fetched/${e.name}"
+        let .Ok(st) = try std.sys.Fs.stat(path) else { continue }
+        if now - st.modified.ns > DAY_NS { let _ = remove(path) }
+    }
+}
+
+/// Where a download for `url` goes until it was looked at. `mark` tells two of them apart.
+/// `.None` when nothing can be written.
+pub fn Prints.landing(p: Prints, url: str, mark: u64) -> Option<str> needs { std.sys.Fs } {
+    let at = p.at.clone()?
+    if !app.platform.private_folder(at) { return .None }
+    if (try std.sys.Fs.make_dir_all("$at/fetched")).is_err() { return .None }
+    .Some("$at/fetched/${name_of(url)}-$mark")
+}
+
+/// Drops everything. Says whether it is gone.
+pub fn Prints.clear(p: Prints) -> bool needs { std.sys.Fs } {
+    let .Some(at) = p.at else { return true }
+    let gone = true
+    for name in ["covers", "fetched"] {
+        let folder = "$at/$name"
+        if app.platform.is_there(folder) {
+            gone = (try std.sys.Fs.remove_tree(folder)).is_ok() && gone
+        }
+    }
+    gone
+}

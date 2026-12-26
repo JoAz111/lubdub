@@ -43,11 +43,12 @@ priv fn card(
     c: core.music.Collection,
     i: u64,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
     v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD + 50.0), gap: 4.0 }) { mut v =>
         v.on_click(.Open { uri: c.uri.clone() })
         if c.uri == core.music.LIKED { heart(mut v, CARD, app.look.RADIUS) } else {
-            cover(mut v, s, "art", c.art, CARD, app.look.RADIUS)
+            cover(mut v, s, "art", c.art, "", CARD, app.look.RADIUS, mut places)
         }
         v.spacer("gap", .Fill, .Fixed(2.0))
         line(mut v, "title", c.title, CARD, font(13.0, app.look.MEDIUM), app.look.INK)
@@ -66,6 +67,7 @@ priv fn cards(
     rows: u64,
     width: f32,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
     let picks = [i for i in 0..all.len() if group.is_none() || group == .Some(all[i].group)]
     if picks.is_empty() { return }
@@ -75,7 +77,7 @@ priv fn cards(
         for row in 0..std.num.min((picks.len() + across - 1) / across, rows) {
             v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: CARD_GAP }) { mut v =>
                 for i in row * across..std.num.min((row + 1) * across, picks.len()) {
-                    card(s, all[picks[i]], i, mut v)
+                    card(s, all[picks[i]], i, mut v, mut places)
                 }
             }
         }
@@ -90,10 +92,11 @@ priv fn some_songs(
     end: u64,
     width: f32,
     mut v: ui.View<core.state.Msg>,
+    mut places: Places,
 ) {
     if first >= end { return }
     heading(mut v, title, title, width)
-    for i in first..end { track_row(s, i, width, mut v) }
+    for i in first..end { track_row(s, i, width, mut v, mut places) }
 }
 
 /// The parts of an artist's page.
@@ -105,19 +108,19 @@ priv const GROUPS: [(core.music.Group, str); 4] = [
 ]
 
 /// What the open page found. An artist's albums get as many lines as they need.
-priv fn found(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn found(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>, mut places: Places) {
     let first = std.num.min(s.tracks.len(), FIRST_SONGS)
-    some_songs(s, "Songs", 0, first, width, mut v)
+    some_songs(s, "Songs", 0, first, width, mut v, mut places)
     if s.page is .Search {
-        cards(s, "Albums", s.albums, .None, 1, width, mut v)
-        cards(s, "Artists", s.artists, .None, 1, width, mut v)
-        cards(s, "Playlists", s.playlists, .None, 1, width, mut v)
+        cards(s, "Albums", s.albums, .None, 1, width, mut v, mut places)
+        cards(s, "Artists", s.artists, .None, 1, width, mut v, mut places)
+        cards(s, "Playlists", s.playlists, .None, 1, width, mut v, mut places)
     } else {
         for (group, title) in GROUPS {
-            cards(s, title, s.albums, .Some(group), MANY, width, mut v)
+            cards(s, title, s.albums, .Some(group), MANY, width, mut v, mut places)
         }
     }
-    some_songs(s, "More songs", first, s.tracks.len(), width, mut v)
+    some_songs(s, "More songs", first, s.tracks.len(), width, mut v, mut places)
 }
 
 priv fn hint(s: core.state.State) -> Option<str> {
@@ -135,14 +138,19 @@ priv fn hint(s: core.state.State) -> Option<str> {
     }
 }
 
-priv fn search_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn search_page(
+    s: core.state.State,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
         if !(s.account is .SignedIn) {
             let text = "Sign in first. The button is at the bottom left."
             say(mut v, "sign-in", text, app.look.MUTED)
             return
         }
-        found(s, width, mut v)
+        found(s, width, mut v, mut places)
         if hint(s) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
     }
 }

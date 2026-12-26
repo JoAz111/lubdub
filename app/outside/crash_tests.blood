@@ -1,0 +1,122 @@
+/// The covers on a pretended disk that loses its power, runs full, or cannot be read.
+namespace app.prints
+
+priv bundle Computer = {
+    std.sim.SimClockStore, std.sim.SimDisk, std.sim.SimEnvStore, std.sim.SimNetStore,
+    std.sim.SimTapeStore,
+}
+
+/// Long enough to be torn in the middle, and different for each `n`.
+priv fn body(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(3_000)
+    for i in 0..3_000u64 { out.push(((i * 7 + n * 31 + i / 256) % 251).to_u8()) }
+    out
+}
+
+/// About ten covers.
+priv const LITTLE: u64 = 31_000
+
+priv fn here() -> Prints {
+    Prints.new(.Some(app.platform.Folders { data: "/data", cache: "/cache" }), LITTLE)
+}
+
+/// Which of the first `most` bodies is there for `url`. 0 for none, and `most` for a wrong one.
+priv fn which(url: str, most: u64) -> u64 needs { Disk } {
+    let .Some(b) = here().find(url) else { return 0 }
+    let got = b.into_vec()
+    for n in 1..most { if got == body(n) { return n } }
+    most
+}
+
+priv fn size() -> u64 needs { std.sys.Fs } {
+    let all: u64 = 0
+    for e in (std.sys.Fs.list("/cache/covers") ?? []) {
+        if (try std.sys.Fs.stat("/cache/covers/${e.name}")).ok() is .Some(st) { all += st.len }
+    }
+    all
+}
+
+/// A cover replaces an older one, another is new, and the oldest go.
+priv layer std.sim.CutSweepTarget.Keep: std.sim.CutSweepTarget needs { Disk } {
+    fn setup() fails { std.sys.IoError } {
+        for i in 0..12u64 { let _ = here().keep("https://a/old$i", body(3).view_of()) }
+        let _ = here().keep("https://a/1", body(1).view_of())
+    }
+    fn run() fails { std.sys.IoError } {
+        let _ = here().keep("https://a/1", body(2).view_of())
+        let _ = here().keep("https://a/2", body(2).view_of())
+        here().sweep()
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let (one, two) = (which("https://a/1", 4), which("https://a/2", 4))
+        // The next start goes on as if nothing had happened.
+        here().sweep()
+        let fits = size() <= LITTLE
+        let again = here().keep("https://a/2", body(1).view_of())
+        one < 3 && (two == 0 || two == 2) && fits && again && which("https://a/2", 4) == 1
+    }
+}
+
+test "whenever the power goes, no wrong or half cover is left, and the next start works" {
+    provide { Computer } {
+        provide { std.sim.SimHost } {
+            provide { std.sim.CutSweepTarget.Keep } {
+                let sweep = std.sim.sim_fs_cut_sweep()?
+                assert sweep.baseline() && sweep.edges() > 8
+                assert sweep.first_bad() == (0, false)
+                assert sweep.passed()
+            }
+        }
+    }
+}
+
+priv fn number(name: str) -> str { "https://a/$name" }
+
+test "over random crashes, errors and days, only what was kept comes back, and it stays small" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let good = true
+        provide { Computer } {
+            provide { std.sim.SimHost } {
+                std.sim.Env.seed(t.pick(1_000_000))
+                for _ in 0..60 {
+                    let url = number("${t.pick(20)}")
+                    match t.pick(12) {
+                        0 => std.sim.Env.disk_crash()
+                        1 => std.sim.Env.disk_faults(std.sim.SimFsFaults {
+                            eio_at: t.pick(6), space: t.pick(40_000), read_eio_at: t.pick(4),
+                            meta_eio_at: t.pick(6), short_write_at: t.pick(4),
+                            subsector_tear: t.pick(2) == 0,
+                        })
+                        2 => std.sim.Env.advance(std.time.millis((t.pick(9) * 86_400_000).to_i64()))
+                        3 => here().sweep()
+                        4 => here().drop(url)
+                        n => if n < 8 { let _ = here().keep(url, body(1 + t.pick(3)).view_of()) }
+                            else { good = good && which(url, 4) < 4 }
+                    }
+                }
+                // The disk is well again, and Lubdub starts anew.
+                std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                std.sim.Env.disk_crash()
+                here().sweep()
+                good = good && size() <= LITTLE
+                for i in 0..20u64 { good = good && which(number("$i"), 4) < 4 }
+                good = good && here().keep(number("new"), body(2).view_of())
+                good = good && which(number("new"), 4) == 2
+                good = good && here().clear() && size() == 0
+            }
+        }
+        good
+    }
+}
+
+test "on a full disk nothing is kept, and nothing that was there is lost" {
+    provide { Computer } {
+        provide { std.sim.SimHost } {
+            assert here().keep(number("old"), body(1).view_of())
+            std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 4_000 })
+            assert !here().keep(number("new"), body(2).view_of())
+            assert which(number("old"), 4) == 1 && which(number("new"), 4) == 0
+            assert size() < 4_000
+        }
+    }
+}

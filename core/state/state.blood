@@ -9,9 +9,6 @@ pub const CONFIRM_MS: u64 = 1_500
 pub const OUTBOX_MAX: u64 = 4_096
 /// How many songs one request may start.
 priv const THESE_MAX: u64 = 100
-priv const LIBRARY_COVERS_MAX: u64 = 300
-/// Only the first songs of the queue are ever on screen.
-priv const UPCOMING_COVERS_MAX: u64 = 10
 
 /// What the listener did.
 @derive(Eq, Show, std.Draw)
@@ -103,7 +100,7 @@ pub enum Effect {
     Keep { thing: core.music.Thing, on: bool }
     /// Puts `text` where a paste takes it from.
     Copy { text: str }
-    LoadCover { art: core.music.Art }
+    LoadCovers(Order)
     /// Tells the system what plays, for its own panel and the media keys.
     Show { shown: Option<core.player.Shown> }
     /// Starts Soloist, and downloads it first when it is missing.
@@ -111,6 +108,17 @@ pub enum Effect {
     SaveKey { key: core.sound.Key }
     /// Shows a web page in the browser.
     OpenPage { url: str }
+}
+
+/// The covers to load, the most urgent first. It takes the place of the one before: whatever is no
+/// longer in it and has not begun is dropped.
+@derive(Eq, Show)
+pub struct Order {
+    pub line: Vec<core.music.Art> = []
+    /// Addresses that only have to be on the disk, once nothing else is left to do.
+    pub later: Vec<str> = []
+    /// Only what is on the disk already. The page moves too fast for anything else.
+    pub hurried: bool = false
 }
 
 /// What the outside answers.
@@ -133,8 +141,8 @@ pub enum News {
     /// Other albums by the artist of the open one.
     More { visit: u64, albums: Vec<core.music.Collection> }
     LoadFailed { visit: u64 }
-    /// There is no such cover, or it did not come.
-    NoCover { art: core.music.Art }
+    /// It did not come. When it is `gone`, there is no such cover.
+    NoCover { art: core.music.Art, gone: bool }
     Account(core.account.Account)
     /// Spotify's page for the sign-in is ready to be shown.
     SignInPage { url: str }
@@ -144,10 +152,11 @@ pub enum News {
     Key(core.player.Key)
 }
 
-/// The part of the open page that can be seen: how far it is scrolled, and how tall the window is.
+/// What can be seen: how far the page and the sidebar are scrolled, and how tall the window is.
 @derive(Copy, Eq, Show)
 pub struct Sight {
     pub y: f32 = 0.0
+    pub side_y: f32 = 0.0
     pub h: f32 = 0.0
     /// The button that the open menu belongs to. `.None` until it was looked up.
     pub menu: Option<Place> = .None
@@ -217,6 +226,8 @@ pub struct State {
     pub length_ms: u64 = 0
     pub load: Load = .Waiting
     pub sight: Sight = Sight {}
+    pub page_drift: Drift = Drift {}
+    pub side_drift: Drift = Drift {}
     pub covers: Covers = Covers {}
     pub account: core.account.Account = .Unknown
     /// Whether the page asks for the client ID.
@@ -272,6 +283,9 @@ pub fn State.plays(s: State, uri: str) -> bool {
     s.from_liked && !elsewhere
 }
 
+/// A longer rest than this is cut into several.
+priv const CALM_MS: u64 = 60_000
+
 /// How long nothing needs drawing or checking. `.None` lets the window sleep until something
 /// happens.
 pub fn State.rest_ms(s: State) -> Option<u64> {
@@ -285,6 +299,9 @@ pub fn State.rest_ms(s: State) -> Option<u64> {
     }
     if s.search_by_ms is .Some(by) {
         rest = .Some(std.num.min(rest ?? 1000, by.saturating_sub(s.now_ms)))
+    }
+    if s.covers_ms() is .Some(by) {
+        rest = .Some(std.num.min(rest ?? CALM_MS, by.saturating_sub(s.now_ms)))
     }
     if rest is .Some(ms) { .Some(std.num.max(ms, 20)) } else { .None }
 }

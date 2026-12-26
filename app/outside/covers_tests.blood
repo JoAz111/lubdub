@@ -16,8 +16,311 @@ test "a cover is made smaller as a whole, and never larger" {
     let small = shrink(image.Image { w: 640, h: 640, pixels: bytes }, 108)?
     assert (small.w, small.h, small.pixels.len()) == (108, 108, 108 * 108 * 4)
     assert small.pixels[40 * 4] == 0 && small.pixels[70 * 4] == 255
-    let same = shrink(move small, 400)?
+    let same = shrink(small, 400)?
     assert same.w == 108
     let wide = shrink(image.Image { w: 200, h: 100, pixels: Vec.filled(80_000, 255) }, 108)?
     assert (wide.w, wide.h, wide.pixels[0]) == (108, 54, 255)
+}
+
+/// A web that only exists here, and what the window heard.
+priv struct World {
+    /// So the next downloads end.
+    how: app.line.Landing = .Here
+    /// What they bring.
+    body: Vec<u8> = []
+    batches: Vec<u64> = []
+    asked: Vec<str> = []
+    shown: Vec<core.music.Art> = []
+    lost: Vec<bool> = []
+}
+
+priv layer Courier.Fake(all: Shared<Mutex<World>>): Courier needs { std.sys.Fs } {
+    fn bring(line: app.line.Line, errands: Vec<app.line.Errand>) {
+        let (how, body) = all.with_mutex { mut w =>
+            w.batches.push(errands.len())
+            for e in errands { w.asked.push(e.url.clone()) }
+            (w.how, w.body.clone())
+        }
+        for e in errands {
+            if how is .Here { let _ = try std.sys.Fs.write(e.file, body) }
+            line.land(e.clone(), how)
+        }
+    }
+}
+
+priv layer app.Mail.Wall(all: Shared<Mutex<World>>): app.Mail {
+    fn post(move parcel: app.Parcel) {
+        all.with_mutex { mut w =>
+            match parcel {
+                .Picture { art, .. } => w.shown.push(art.clone())
+                .News(.NoCover { gone, .. }) => w.lost.push(gone)
+                .News(_) => {}
+            }
+        }
+    }
+}
+
+priv bundle Alone = { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Null }
+
+priv fn picture() -> Vec<u8> {
+    let i = image.Image { w: 4, h: 4, pixels: Vec.filled(64, 255) }
+    image.png_encode(i) ?? []
+}
+
+priv fn folder() -> app.prints.Prints {
+    app.prints.Prints.new(.Some(app.platform.Folders { data: "/data", cache: "/cache" }))
+}
+
+/// Does what the threads would do, one step after the other, until nothing is left.
+priv fn run_out(line: app.line.Line, all: Shared<Mutex<World>>) needs { Alone } {
+    provide { Courier.Fake(all), app.Mail.Wall(all) } {
+        for _ in 0..2_000 {
+            if line.try_reading() is .Some(next) {
+                read_one(line, folder(), next)
+                continue
+            }
+            match line.try_fetching() {
+                .Some(.Bring { urls, later }) => bring(line, folder(), urls, later, 1)
+                .Some(.Forget) => { let _ = folder().clear() }
+                .None => break
+            }
+        }
+    }
+}
+
+priv fn order(urls: Vec<str>) -> core.state.Order {
+    core.state.Order { line: [core.music.Art { url: u.clone() } for u in urls] }
+}
+
+/// What the window heard, and what was asked of the web, since the last look.
+priv fn look_at(all: Shared<Mutex<World>>) -> World {
+    all.with_mutex { mut w =>
+        let seen = World {
+            batches: std.mem.take(mut w.batches),
+            asked: std.mem.take(mut w.asked),
+            shown: std.mem.take(mut w.shown),
+            lost: std.mem.take(mut w.lost),
+        }
+        seen
+    }
+}
+
+/// An empty disk, and a web that works.
+priv struct Stage { line: app.line.Line, all: Shared<Mutex<World>> }
+
+priv fn stage() -> Stage {
+    Stage { line: app.line.Line.new(), all: Shared.new_mutex(World { body: picture() }) }
+}
+
+priv fn Stage.end(move g: Stage) {
+    let Stage { line, all } = move g
+    line.release()
+    Shared.release_mutex(move all)
+}
+
+test "covers come many at a time and in order, and the second time from the disk" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        let urls = ["https://a/$i" for i in 0..40u64]
+        g.line.put(order(urls))
+        run_out(g.line, g.all)
+        let first = look_at(g.all)
+        assert first.batches == [16u64, 16, 8] && first.asked == urls
+        assert [a.url.clone() for a in first.shown] == urls
+        g.line.put(order(urls))
+        run_out(g.line, g.all)
+        let second = look_at(g.all)
+        assert second.asked.is_empty() && second.shown.len() == 40
+    }
+}
+
+test "one picture serves every size that waits for it" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        let url = "https://a/1"
+        let sizes = [core.music.Size.Small, .Huge, .Panel]
+        g.line.put(core.state.Order {
+            line: [core.music.Art { url: url.clone(), size } for size in sizes],
+        })
+        run_out(g.line, g.all)
+        let seen = look_at(g.all)
+        assert seen.asked.len() == 1 && seen.shown.len() == 3
+    }
+}
+
+test "a cover that was dropped from the line is not fetched, and a fling fetches none" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        g.line.put(order(["https://a/$i" for i in 0..40u64]))
+        g.line.put(order(["https://a/99"]))
+        run_out(g.line, g.all)
+        assert look_at(g.all).asked == ["https://a/99"]
+        // What is on the disk still comes while the page flies by.
+        g.line.put(core.state.Order { hurried: true, ..order(["https://a/99", "https://a/5"]) })
+        run_out(g.line, g.all)
+        let seen = look_at(g.all)
+        assert seen.asked.is_empty() && seen.shown.len() == 1 && seen.lost.is_empty()
+        g.line.put(order(["https://a/5"]))
+        run_out(g.line, g.all)
+        assert look_at(g.all).asked == ["https://a/5"]
+    }
+}
+
+test "what lies far ahead goes to the disk only, and only once" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        let later = ["https://a/$i" for i in 0..20u64]
+        let near = order(["https://a/near"])
+        g.line.put(core.state.Order { later: later.clone(), ..near })
+        run_out(g.line, g.all)
+        let first = look_at(g.all)
+        assert first.asked[0] == "https://a/near" && first.asked.len() == 21
+        assert first.shown.len() == 1
+        g.line.put(core.state.Order { later: later.clone(), ..order([]) })
+        run_out(g.line, g.all)
+        assert look_at(g.all).asked.is_empty()
+        g.line.put(order(later))
+        run_out(g.line, g.all)
+        let seen = look_at(g.all)
+        assert seen.asked.is_empty() && seen.shown.len() == 20
+    }
+}
+
+test "a download that is broken, missing or cut off is told, and never kept" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        let half = picture()
+        half.truncate(half.len() / 2)
+        for (how, body, gone) in [
+            (app.line.Landing.Here, std.bytes.of_str("no picture"), false),
+            (.Here, half, false), (.Failed, [], false), (.Gone, [], true),
+        ] {
+            g.all.with_mutex { mut w =>
+                w.how = how
+                w.body = body.clone()
+            }
+            g.line.put(order(["https://a/1"]))
+            run_out(g.line, g.all)
+            let seen = look_at(g.all)
+            assert seen.shown.is_empty() && seen.lost == [gone] && seen.asked.len() == 1
+            assert !folder().has("https://a/1")
+            assert (std.sys.Fs.list("/cache/fetched") ?? []).is_empty()
+        }
+        g.line.put(order(["http://a/1"]))
+        run_out(g.line, g.all)
+        let seen = look_at(g.all)
+        assert seen.asked.is_empty() && seen.lost == [true]
+    }
+}
+
+test "a broken file on the disk is fetched again" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        assert folder().keep("https://a/1", std.bytes.of_str("no picture").view_of())
+        for asked in [1u64, 0] {
+            g.line.put(order(["https://a/1"]))
+            run_out(g.line, g.all)
+            let seen = look_at(g.all)
+            assert seen.asked.len() == asked && seen.shown.len() == 1
+        }
+    }
+}
+
+test "after signing out nothing stays on the disk, not even what was on its way" {
+    provide { Alone } {
+        let g = stage()
+        defer g.end()
+        g.line.put(order(["https://a/1"]))
+        run_out(g.line, g.all)
+        assert folder().has("https://a/1")
+        g.line.put(order(["https://a/2"]))
+        // Its file was looked for, and then it is downloaded.
+        provide { app.Mail.Wall(g.all) } {
+            if g.line.try_reading() is .Some(next) { read_one(g.line, folder(), next) }
+        }
+        assert g.line.try_fetching() is .Some(.Bring { .. })
+        let file = folder().landing("https://a/2", 1) ?? ""
+        let _ = try std.sys.Fs.write(file, picture())
+        let era = g.line.era()
+        g.line.forget()
+        g.line.land(app.line.Errand { url: "https://a/2", file, era }, .Here)
+        run_out(g.line, g.all)
+        assert !folder().has("https://a/1") && !folder().has("https://a/2")
+        assert (std.sys.Fs.list("/cache/fetched") ?? []).is_empty()
+        // Even when the window closes at once.
+        g.line.put(order(["https://a/3"]))
+        run_out(g.line, g.all)
+        g.line.forget()
+        g.line.close()
+        assert g.line.next_fetching() is .Some(.Forget)
+        assert g.line.next_fetching().is_none() && g.line.next_reading().is_none()
+    }
+}
+
+test "curl gets addresses only through its settings, and what it says is read with care" {
+    let errands: Vec<app.line.Errand> = [app.line.Errand { url: "https://a/\"x", file: "/f \\1" }]
+    let text = config(errands)
+    assert text.contains("url = \"https://a/\\\"x\"\noutput = \"/f \\\\1\"\n")
+    assert text.contains("proto = \"=https\"\n") && text.contains("max-filesize = 4194304\n")
+    assert read_end("3 0 200") == .Some((3, .Here)) && read_end("0 22 404") == .Some((0, .Gone))
+    assert read_end("0 22 410") == .Some((0, .Gone)) && read_end("1 28 000") == .Some((1, .Failed))
+    assert read_end("1 0 500") == .Some((1, .Failed)) && read_end("1 23 200") == .Some((1, .Failed))
+    for wrong in ["", "x 0 200", "1 0", "1 0 200 4"] { assert read_end(wrong).is_none() }
+}
+
+/// What the window does while the threads work: it scrolls on, someone signs out in the middle, and
+/// then it rests. Says whether all of the last order came, within ten seconds.
+priv fn hurry(line: app.line.Line, all: Shared<Mutex<World>>) -> bool needs { std.sys.Clock } {
+    for at in 0..60u64 {
+        let later = ["https://a/${at * 5 + i}" for i in 40..60u64]
+        let near = order(["https://a/${at * 5 + i}" for i in 0..40u64])
+        line.put(core.state.Order { later, hurried: at % 7 == 3, ..near })
+        if at == 30 { line.forget() }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let last = ["https://b/$i" for i in 0..40u64]
+    line.put(order(last))
+    for _ in 0..2_000 {
+        let there = all.with_mutex { mut w => last.all({ u => w.shown.any({ a => a.url == u }) }) }
+        if there { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+test "with all threads at work, nothing gets lost and nobody waits forever" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = std.test.TempDir.with_prefix("covers")?
+        defer std.test.TempDir.close_quiet(move at)
+        let path = at.path()
+        let folders = app.platform.Folders { data: path.clone(), cache: path.clone() }
+        let prints = app.prints.Prints.new(.Some(folders))
+        let g = stage()
+        defer g.end()
+        provide { Courier.Fake(g.all), app.Mail.Wall(g.all) } {
+            let came = scope {
+                let one = fork { read(g.line, prints) }
+                let two = fork { read(g.line, prints) }
+                let three = fork { fetch(g.line, prints) }
+                let four = fork { fetch(g.line, prints) }
+                let came = hurry(g.line, g.all)
+                g.line.close()
+                one.join_ok()
+                two.join_ok()
+                three.join_ok()
+                four.join_ok()
+                came
+            }
+            assert came
+        }
+        // Nobody forgot a download, and what was kept is whole.
+        assert (std.sys.Fs.list("$path/fetched") ?? []).is_empty()
+        for i in 0..40u64 { assert prints.find("https://b/$i").is_some() }
+    }
 }

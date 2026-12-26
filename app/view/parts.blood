@@ -203,16 +203,41 @@ priv fn tools(
 priv const TOOL: f32 = 32.0
 priv const TOOLS: f32 = TOOL * 2.0
 
-/// A cover, whole and square. Nothing is ever drawn over it: Spotify's rules forbid that.
+/// Where the covers of a frame are, so that the window can say which of them are in sight.
+pub struct Places { priv all: Vec<(ui.Id, core.music.Art)> = [] }
+
+pub fn Places.new() -> Places { Places {} }
+
+/// How far each cover is from being seen in `scene`, which was just drawn. One that is behind the
+/// bar or the head counts as in sight. There are few of those.
+pub fn Places.spotted(p: Places, scene: ui.Scene<core.state.Msg>) -> Vec<core.state.Spotted> {
+    let height = scene.vp().h
+    let out: Vec<core.state.Spotted> = Vec.with_capacity(p.all.len())
+    for (id, art) in p.all {
+        let .Some(r) = scene.rect_of(id) else { continue }
+        let away: f32 = if r.y + r.h <= 0.0 { r.y + r.h - 1.0 }
+            else if r.y >= height { r.y - height + 1.0 } else { 0.0 }
+        let strip: core.state.Strip = if r.x < app.look.SIDEBAR_W { .Side } else { .Page }
+        out.push(core.state.Spotted { art: art.clone(), strip, away })
+    }
+    out
+}
+
+/// A cover, whole and square. While it is on its way, the one at `spare` stands in: the same
+/// picture, only smaller. Nothing is ever drawn over it: Spotify's rules forbid that.
 priv fn cover(
     mut v: ui.View<core.state.Msg>,
     s: core.state.State,
     key: str,
     url: str,
+    spare: str,
     side: f32,
     radius: f32,
+    mut places: Places,
 ) {
-    let c = s.covers.of(url, size_for(side))
+    let size = size_for(side)
+    let c = s.covers.of(url, size, spare)
+    places.all.push((v.scope_id().child(key), core.music.Art { url: url.clone(), size }))
     let empty = c.image == 0
     let box = v.style(
         ui.Style {

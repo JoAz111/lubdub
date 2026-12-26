@@ -71,6 +71,8 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.link` | Installs, starts and restarts Soloist, and passes messages both ways | Know about views | Built |
 | `app.wire` | The bytes of one WebSocket | Know what they mean | Built |
 | `app.covers` | Downloads and decodes covers | Touch the window | Built |
+| `app.line` | Which thread loads which cover next | Read or fetch anything | Built |
+| `app.prints` | The covers on disk | Know who wants them | Built |
 | `app.bell` | Wakes the window from another thread | Carry anything | Built |
 | `app/platform/` | What differs per system: folders, downloads, credentials, the media keys | Contain app logic | Started |
 | `app.Web` | A service: requests to Spotify through `curl` | Know what they mean | Built |
@@ -86,7 +88,7 @@ covers and wake-ups, and `platform`. Tests sit beside what they test. The folder
 files. A module keeps its short name, as Blood's style guide has it.
 In `core`, only the state is large enough for a folder: `state` for what there is, `update` for
 presses, `pages` for going from page to page and the search, `keep` for hearts and menus, `news` for
-answers, and `covers`.
+answers, `covers` for which covers are here, and `ahead` for which are wanted.
 
 `core` doesn't depend on Blood's `ui`, so its logic can be tested without a window.
 
@@ -209,9 +211,9 @@ copy the link.
 
 Its lines and what it is about are fixed when it opens. The next song may start meanwhile, and no
 line moves away under the pointer. The window looks up where the button is before every frame, and
-the menu closes when the button is gone, was scrolled out of the page or belongs to another song. The arrow keys and Tab go
-from line to line, Enter picks one, and Escape closes it. In a list, the button and an empty heart
-show only under the pointer, and the keyboard cannot reach them there.
+the menu closes when the button is gone, was scrolled out of the page or belongs to another song. The
+arrow keys and Tab go from line to line, Enter picks one, and Escape closes it. In a list, the button
+and an empty heart show only under the pointer, and the keyboard cannot reach them there.
 
 ## The page of the song that plays
 
@@ -267,16 +269,34 @@ port. A random port reduces this but doesn't remove it.
   limits the total number of requests, so not asking twice matters.
 - An album never changes, so the songs of a saved one are fetched once.
 - Soloist keeps its own cache of the music, of at most 1 GB.
-- Later: artwork on disk up to a fixed size, oldest removed first.
+- Covers are on disk too, see [Artwork](#artwork).
 
 ## Artwork
 
-1. Only covers in sight are fetched, at most 32 at once, so a fast scroll leaves no long line.
-2. Decode and resize off the UI thread: 108 pixels for a row, 300 for a card, 400 for the head of a
-   page, and 640 for the page of the song that plays.
-3. Keep at most 800 on the graphics processor, and release those out of view the longest. Of the
-   largest, which take 1.6 MB each, keep only 4.
-4. Pick a background colour and darken it until white text has a contrast of at least 4.5.
+Blood's window holds 256 images and refuses more, on every system. So a cover only has a place in it
+while it is near, and `core.state.look` decides which those are, in three rings:
+
+| Ring | Where | What it gets |
+|---|---|---|
+| In sight | On the screen, and the song that plays | A place, before all others |
+| Near | Two screens ahead of the scroll, one behind it | A place, while there are any of the 240 |
+| Ahead | Six screens ahead, at most 96 covers | Only the disk, once nothing else is left to do |
+
+- **The window says what it sees.** It draws, and then looks up where each cover ended up. Whatever
+  is wanted goes out as one `Order`, which takes the place of the last one. So a fast scroll leaves
+  no long line, and while the page flies past, only covers from the disk come.
+- **Two readers and two fetchers** take their work from `app.line`. A fetcher gets up to 16 covers
+  with one `curl`, which share their connections.
+- **On disk** (`app.prints`) covers stay for 30 days, up to 100 MB, and the least recently used go
+  first. Signing out deletes them. Each file ends in a checksum, since a power cut can leave a torn
+  one. That is cheaper than waiting for the disk each time.
+- **A cover that did not come** is tried again after 2, 4, 8 and 16 seconds, and then when it comes
+  back into sight. One that Spotify does not have is asked for once.
+- **Sizes:** 108 pixels for a row, 300 for a card, 400 for the head of a page and 640 for the page
+  of the song that plays. Of the largest, which take 1.6 MB each, 4 are kept. While one is on its
+  way, a smaller one of the same picture stands in.
+- **The background colour** is picked from the cover and darkened until white text has a contrast of
+  at least 4.5.
 
 Spotify's design rules forbid cropping, blurring, animating or covering artwork. The glow
 uses the picked colours only. Corners are 4 or 8 points.
@@ -335,7 +355,7 @@ What it costs: `ui` has no right-click menus, so song actions have a visible but
 ### Decision 3: `curl`
 
 It is audited, kept up to date by the system, and the same on all three. The price is a new process
-and a new connection for each cover. If that shows in a long library, fetch several with one `curl`.
+for each request. One for each cover was too slow, so one `curl` now fetches up to 16 of them.
 
 ### Decision 7: our own app, not a fork
 

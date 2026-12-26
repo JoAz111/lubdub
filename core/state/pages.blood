@@ -63,6 +63,7 @@ priv fn wipe(mut s: State) {
     s.more = false
     s.length_ms = 0
     s.sight.y = 0.0
+    s.page_drift = Drift {}
     s.load = .Waiting
     s.search_by_ms = .None
     s.menu = .None

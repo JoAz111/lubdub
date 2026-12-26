@@ -80,7 +80,7 @@ pub fn receive(mut s: State, move news: News) {
         .Key(key) => obey(mut s, key)
         // Songs that are already here stay.
         .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
-        .NoCover { art } => s.covers.lose(art)
+        .NoCover { art, gone } => s.covers.lose(art, gone, s.now_ms)
         .Account(account) => set_account(mut s, account)
         // Stopped meanwhile: nobody waits for the page.
         .SignInPage { url } => if s.account is .Browser { send(mut s, .OpenPage { url }) }

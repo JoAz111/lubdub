@@ -1,0 +1,138 @@
+/// Loads covers before the eye gets there, in three rings. What is in sight comes first and always
+/// has its place in the window. What is about a screen away gets one too, as long as there are any.
+/// What lies further ahead only goes to the disk.
+namespace core.state
+
+/// What scrolls together.
+@derive(Copy, Eq, Show, std.Draw) pub enum Strip { Page, Side }
+
+/// A cover that the window described. `away` is how far it is from being seen, in points: 0 in
+/// sight, less than 0 above it, and more than 0 below.
+@derive(Eq, Show) pub struct Spotted { pub art: core.music.Art, pub strip: Strip, pub away: f32 }
+
+/// How many screens ahead of the scroll a cover is ready, how many behind it, and how many more
+/// ahead are fetched to the disk.
+priv const READY_AHEAD: f32 = 2.0
+priv const READY_BEHIND: f32 = 1.0
+priv const STORED_AHEAD: f32 = 6.0
+/// How many are fetched to the disk at most.
+pub const LATER_MAX: u64 = 96
+
+/// Faster than this, in points per millisecond, and a cover is gone before it could be fetched.
+priv const FAST: f32 = 4.0
+/// So long without another step, and the scroll has come to rest.
+priv const REST_MS: u64 = 120
+
+/// Where a strip is going.
+@derive(Copy, Eq, Show)
+pub struct Drift {
+    pub up: bool = false
+    priv moved_ms: u64 = 0
+    /// Too fast to fetch anything until then.
+    pub fast_until_ms: u64 = 0
+}
+
+priv fn Drift.follow(mut d: Drift, by: f32, now_ms: u64) {
+    if by == 0.0 { return }
+    d.up = by < 0.0
+    let ms = now_ms.saturating_sub(d.moved_ms)
+    d.moved_ms = now_ms
+    // The first step after a rest says nothing about how fast it goes: a key jumps to the end and
+    // stays there. Steps come at most every few milliseconds.
+    if ms > REST_MS { return }
+    if std.f32.abs(by) / std.num.max(ms, 8).to_f32() > FAST { d.fast_until_ms = now_ms + REST_MS }
+}
+
+/// How urgent something is that is `away` from sight, in screens. `.None` when it is too far.
+priv fn distance(away: f32, up: bool, screen: f32) -> Option<f32> {
+    let far = std.f32.abs(away) / screen
+    let ahead = (away < 0.0) == up
+    let most = if ahead { STORED_AHEAD } else { READY_BEHIND }
+    if far > most { return .None }
+    // The same distance ahead counts for more.
+    .Some(if ahead { far } else { far * READY_AHEAD / READY_BEHIND })
+}
+
+/// The covers of a long list that the window has not described yet, as if it had. `rows` are the
+/// songs in sight.
+priv fn undescribed(s: State, rows: (u64, u64), screen: f32) -> Vec<Spotted> {
+    let (first, end) = (std.num.min(rows.0, s.tracks.len()), std.num.min(rows.1, s.tracks.len()))
+    let out: Vec<Spotted> = []
+    if end <= first { return out }
+    let one = screen / (end - first).to_f32()
+    let reach = (STORED_AHEAD * (end - first).to_f32()).to_u64()
+    for i in first.saturating_sub(reach)..first {
+        let art = core.music.Art { url: s.tracks[i].art.clone() }
+        out.push(Spotted { art, strip: .Page, away: 0.0 - (first - i).to_f32() * one })
+    }
+    for i in end..std.num.min(end + reach, s.tracks.len()) {
+        let art = core.music.Art { url: s.tracks[i].art.clone() }
+        out.push(Spotted { art, strip: .Page, away: (i + 1 - end).to_f32() * one })
+    }
+    out
+}
+
+/// What of `all` is wanted, the most urgent first, each once: what gets a place in the window, and
+/// the addresses that only go to the disk.
+priv fn rings(s: State, all: Vec<Spotted>, screen: f32) -> (Vec<core.music.Art>, Vec<str>) {
+    let ranked: Vec<(f32, u64)> = []
+    for i in 0..all.len() {
+        if all[i].art.url.is_empty() { continue }
+        let up = match all[i].strip { .Page => s.page_drift.up, .Side => s.side_drift.up }
+        if distance(all[i].away, up, screen) is .Some(far) { ranked.push((far, i)) }
+    }
+    ranked.sort_by_key { r => (r.0 * 1000.0).to_u64() }
+    let (near, later): (Vec<core.music.Art>, Vec<str>) = ([], [])
+    let known = std.Set.with_capacity<core.music.Art>(ranked.len())
+    if s.player.track is .Some(t) {
+        let huge = if s.page is .Now { t.poster() } else { "" }
+        let small = core.music.Art { url: t.art.clone() }
+        for art in [small, core.music.Art { url: huge, size: .Huge }] {
+            if !art.url.is_empty() && known.insert(art.clone()) { near.push(art.clone()) }
+        }
+    }
+    for (far, i) in ranked {
+        let art = all[i].art
+        if !known.insert(art.clone()) { continue }
+        if far <= READY_AHEAD && near.len() < KEPT_MAX { near.push(art.clone()) }
+        else if later.len() < LATER_MAX { later.push(art.url.clone()) }
+    }
+    (near, later)
+}
+
+/// Asks for the covers around the eye. `spotted` is what the window described, and `rows` the
+/// songs in sight of a long list with covers. Call it whenever something changed. It asks for
+/// something only when that is not what it asked for last.
+pub fn look(mut s: State, move spotted: Vec<Spotted>, rows: Option<(u64, u64)>) {
+    let screen = std.num.max(s.sight.h, 1.0)
+    if rows is .Some(some) { spotted.append_move(undescribed(s, some, screen)) }
+    let (near, later) = rings(s, spotted, screen)
+    let hurried = s.is_hurried()
+    if hurried { later = [] }
+    let .Some(order) = s.covers.want(near, later, hurried, s.now_ms) else { return }
+    s.outbox.retain { e => !(e is .LoadCovers(_)) }
+    send(mut s, .LoadCovers(order))
+}
+
+/// Whether the page moves too fast to fetch what it passes.
+pub fn State.is_hurried(s: State) -> bool {
+    s.now_ms < std.num.max(s.page_drift.fast_until_ms, s.side_drift.fast_until_ms)
+}
+
+/// When there is something to do for the covers although nothing happened.
+pub fn State.covers_ms(s: State) -> Option<u64> {
+    let by = s.covers.again_ms
+    if s.is_hurried() {
+        let rest = std.num.max(s.page_drift.fast_until_ms, s.side_drift.fast_until_ms)
+        by = .Some(std.num.min(by ?? rest, rest))
+    }
+    by
+}
+
+/// Takes in what the window can see. A menu whose button is gone has no place, so it closes.
+pub fn see(mut s: State, sight: Sight) {
+    s.page_drift.follow(sight.y - s.sight.y, s.now_ms)
+    s.side_drift.follow(sight.side_y - s.sight.side_y, s.now_ms)
+    s.sight = sight
+    if sight.menu.is_none() { s.menu = .None }
+}

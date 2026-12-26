@@ -1,135 +1,204 @@
 /// Which covers are here, which are on their way, and which have to go. The window says what it
-/// can see, and nothing else is fetched.
+/// can see, and [[look]] in `ahead.blood` puts that in order.
 namespace core.state
 
-/// How many may be on their way at once. Few, so that a fast scroll does not leave a long line of
-/// covers that nobody looks at anymore.
-priv const LOADING_MAX: u64 = 32
-/// How many are kept. Most take 46 KB, and those for the head of a page 640.
-priv const COVERS_MAX: u64 = 800
+/// So many images fit into one of Blood's windows, on every system: `MAX_IMAGES` in v0.0.23, in
+/// `pkg/ui/mac/metal_mac.m`, `pkg/ui/linux/wgpu_linux.c` and `pkg/ui/win/d3d12_win.c`. Nothing but
+/// covers takes any of them. Letters and symbols have their own place.
+pub const SLOTS: u64 = 256
+/// How many of them covers may take. The rest is spare.
+pub const KEPT_MAX: u64 = 240
 /// How many of the largest are kept, which take 1.6 MB each: the one that plays, and those before
 /// it, for going back.
 priv const HUGE_MAX: u64 = 4
-/// How many go at once when it is full, so that this is rare.
-priv const LEAVE_AT_ONCE: u64 = 200
+/// How many go when the window has no room although we counted some.
+priv const REFUSED_LEAVE: u64 = 16
+
+/// How often a cover is asked for while it is wanted. After that, it has to go out of sight first.
+priv const TRIES_MAX: u64 = 5
+/// How long to wait after the first failure. Each pause after that is twice as long.
+pub const TRY_AGAIN_MS: u64 = 2_000
+/// How many failures are remembered.
+priv const FAILURES_MAX: u64 = 500
 
 /// A cover on the graphics processor, and the color picked from it. `image` is 0 without one.
 @derive(Copy, Eq, Show)
 pub struct Cover {
     pub image: u32 = 0
     pub tint: u32 = 0x3a3640
-    pub load: Load = .Waiting
     /// When it was last wanted, counted in calls of [[Covers.want]].
     pub seen: u64 = 0
 }
 
+/// What did not come. Kept for each address, since all sizes are made from the same picture.
+@derive(Copy, Eq, Show)
+priv struct Failure {
+    tries: u64
+    /// Not before this.
+    again_ms: u64
+    /// Spotify says that there is none.
+    gone: bool
+}
+
 @derive(Eq, Show)
 pub struct Covers {
+    /// Those that are here. Each takes one of the window's images.
     priv all: Map<core.music.Art, Cover> = Map.new()
-    priv loading: u64 = 0
+    /// Those asked for, the most urgent first.
+    priv line: Vec<core.music.Art> = []
+    /// The rest of the last [[Order]].
+    priv later: Vec<str> = []
+    priv hurried: bool = false
+    priv failures: Map<str, Failure> = Map.new()
+    /// The cover for the system's own panel, until it was handed over.
+    priv panel: Option<core.music.Art> = .None
     priv looks: u64 = 0
+    /// When the next failed one may be tried again.
+    pub again_ms: Option<u64> = .None
     /// Images nobody needs anymore, for the window to give back.
     pub retired: Vec<u32> = []
 }
 
-pub fn Covers.of(c: Covers, url: str, size: core.music.Size) -> Cover {
-    c.all.lookup(core.music.Art { url: url.clone(), size }) ?? Cover {}
+/// The order in which another size of the same picture stands in: the sharpest first.
+priv const STAND_INS: [core.music.Size; 4] = [.Huge, .Large, .Medium, .Small]
+
+/// The cover at `url`. While it is on its way, the same picture in another size, or what is at
+/// `spare`: Spotify has another address for each size.
+pub fn Covers.of(c: Covers, url: str, size: core.music.Size, spare: str = "") -> Cover {
+    if c.all.lookup(core.music.Art { url: url.clone(), size }) is .Some(have) { return have }
+    for at in [url.clone(), spare.clone()] {
+        if at.is_empty() { continue }
+        for other in STAND_INS {
+            let art = core.music.Art { url: at.clone(), size: other }
+            if c.all.lookup(art) is .Some(have) { return have }
+        }
+    }
+    Cover {}
 }
+
+/// Whether this very size is here.
+pub fn Covers.has(c: Covers, art: core.music.Art) -> bool { c.all.contains(art) }
+
+/// Whether anybody still waits for it. If not, it need not go to the window at all.
+pub fn Covers.expects(c: Covers, art: core.music.Art) -> bool { c.line.contains(art) }
 
 pub fn Covers.is_sound(c: Covers) -> bool {
-    c.loading <= LOADING_MAX && c.all.len() <= COVERS_MAX
+    let coming = c.line.count({ a => !(a.size is .Panel) })
+    c.all.len() + coming <= KEPT_MAX && c.failures.len() <= FAILURES_MAX
 }
 
-/// Remembers what is in sight, and gives back what has to be fetched for it.
-pub fn Covers.want(mut c: Covers, wanted: Vec<core.music.Art>) -> Vec<core.music.Art> {
+priv fn Covers.may_try(c: Covers, url: str, now_ms: u64) -> bool {
+    let .Some(f) = c.failures.lookup(url) else { return true }
+    !f.gone && f.tries < TRIES_MAX && now_ms >= f.again_ms
+}
+
+/// Remembers what is wanted, the most urgent first, and makes room for what is not here yet.
+/// `wanted` holds no cover twice, and at most [[KEPT_MAX]]. Gives back what to ask for, unless
+/// that was asked for already.
+pub fn Covers.want(
+    mut c: Covers,
+    wanted: Vec<core.music.Art>,
+    move later: Vec<str>,
+    hurried: bool,
+    now_ms: u64,
+) -> Option<Order> {
+    assert wanted.len() <= KEPT_MAX
     c.looks += 1
-    let missing: Vec<core.music.Art> = []
+    c.again_ms = .None
+    let line: Vec<core.music.Art> = []
+    if c.panel is .Some(art) {
+        if c.may_try(art.url, now_ms) { line.push(art.clone()) } else { c.wait_for(art.url) }
+    }
+    let urls = std.Set.with_capacity<str>(wanted.len())
+    let coming: u64 = 0
     for art in wanted {
-        if art.url.is_empty() { continue }
+        urls.insert(art.url.clone())
         if c.all.lookup(art) is .Some(have) {
             c.all.insert(art.clone(), Cover { seen: c.looks, ..have })
-        } else { missing.push(art.clone()) }
+        } else if c.may_try(art.url, now_ms) {
+            line.push(art.clone())
+            coming += 1
+        } else { c.wait_for(art.url) }
     }
-    let fetch: Vec<core.music.Art> = []
-    for art in missing {
-        if c.loading >= LOADING_MAX { break }
-        // The same one twice.
-        if c.all.contains(art) { continue }
-        if c.all.len() >= COVERS_MAX { c.retire(c.all.keys(), LEAVE_AT_ONCE) }
-        if art.size is .Huge {
-            let large = [a.clone() for a in c.all.keys() if a.size is .Huge]
-            c.retire(large, (large.len() + 1).saturating_sub(HUGE_MAX))
-        }
-        if c.all.len() >= COVERS_MAX { break }
-        c.all.insert(art.clone(), Cover { seen: c.looks })
-        c.loading += 1
-        fetch.push(art.clone())
+    // Whoever gave up on one starts over when it comes back into sight, but not at once.
+    c.failures.retain { url, f =>
+        f.gone || f.tries < TRIES_MAX || now_ms < f.again_ms || urls.contains(url)
     }
-    fetch
+    c.retire(c.all.keys(), (c.all.len() + coming).saturating_sub(KEPT_MAX))
+    let large = [a.clone() for a in c.all.keys() if a.size is .Huge]
+    let more = line.count({ a => a.size is .Huge })
+    c.retire(large, (large.len() + more).saturating_sub(HUGE_MAX))
+    if line == c.line && later == c.later && hurried == c.hurried { return .None }
+    c.line = line.clone()
+    c.later = later.clone()
+    c.hurried = hurried
+    .Some(Order { line, later, hurried })
 }
 
-/// Of `some`, drops the `most` that were out of sight the longest.
+/// Has the window look again when the pause of `url` is over.
+priv fn Covers.wait_for(mut c: Covers, url: str) {
+    let .Some(f) = c.failures.lookup(url) else { return }
+    if f.gone || f.tries >= TRIES_MAX { return }
+    c.again_ms = .Some(std.num.min(c.again_ms ?? f.again_ms, f.again_ms))
+}
+
+/// Of `some`, drops the `most` that nobody has wanted for the longest time.
 priv fn Covers.retire(mut c: Covers, some: Vec<core.music.Art>, most: u64) {
+    if most == 0 { return }
     let old: Vec<(u64, core.music.Art)> = []
     for art in some {
         let cover = c.all.lookup(art) ?? continue
-        if cover.seen < c.looks && !(cover.load is .Waiting) { old.push((cover.seen, art.clone())) }
+        if cover.seen < c.looks { old.push((cover.seen, art.clone())) }
     }
     old.sort_by_key { o => o.0 }
     old.truncate(most)
     for (_, art) in old {
-        if c.all.remove(art) is .Some(cover) && cover.image != 0 { c.retired.push(cover.image) }
+        if c.all.remove(art) is .Some(cover) { c.retired.push(cover.image) }
     }
 }
 
-/// Ends the wait for `art`. False when nobody waited for it.
-priv fn Covers.settle(mut c: Covers, art: core.music.Art, move cover: Cover) -> bool {
-    let .Some(before) = c.all.lookup(art) else { return false }
-    if !(before.load is .Waiting) { return false }
-    c.all.insert(art.clone(), Cover { seen: before.seen, ..cover })
-    c.loading -= 1
+/// Takes `art` out of the line. False when nobody waits for it.
+priv fn Covers.settle(mut c: Covers, art: core.music.Art) -> bool {
+    let .Some(at) = c.line.find_index({ a => a == art }) else { return false }
+    let _ = c.line.try_remove(at)
     true
 }
 
+/// It is in the window now, as `image`.
 pub fn Covers.hang(mut c: Covers, art: core.music.Art, image: u32, tint: u32) {
+    assert image != 0
     // Not ours to show, so the window gets it back.
-    if !c.settle(art, Cover { image, tint, load: .Ready }) { c.retired.push(image) }
+    if !c.settle(art) { return c.retired.push(image) }
+    let _ = c.failures.remove(art.url)
+    c.all.insert(art.clone(), Cover { image, tint, seen: c.looks })
 }
 
-/// It stays empty and is not asked for again until it had to make room.
-pub fn Covers.lose(mut c: Covers, art: core.music.Art) {
-    let _ = c.settle(art, Cover { load: .Failed })
+/// The outside forgets what was asked for when someone signs out, so whatever is still wanted has
+/// to be asked for again.
+pub fn Covers.forget(mut c: Covers) {
+    c.line = []
+    c.later = []
+    c.failures.clear()
 }
 
-priv fn want_cards(mut wanted: Vec<core.music.Art>, cards: Vec<core.music.Collection>) {
-    for c in cards { wanted.push(core.music.Art { url: c.art.clone(), size: .Medium }) }
+/// The system's own panel has it now.
+pub fn Covers.hand_over(mut c: Covers, art: core.music.Art) {
+    if !c.settle(art) { return }
+    c.panel = .None
+    let _ = c.failures.remove(art.url)
 }
 
-/// Asks for the covers that can be seen, the nearest to the eye first. `rows` are the songs in
-/// sight. Call it whenever something changed: a cover that arrives makes room for the next one.
-pub fn look(mut s: State, rows: (u64, u64)) {
-    let wanted: Vec<core.music.Art> = []
-    if s.player.track is .Some(t) {
-        wanted.push(core.music.Art { url: t.art.clone() })
-        if s.page is .Now { wanted.push(core.music.Art { url: t.poster(), size: .Huge }) }
-    }
-    if s.collection() is .Some(c) {
-        wanted.push(core.music.Art { url: c.poster.clone(), size: .Large })
-    }
-    let end = std.num.min(rows.1, s.tracks.len())
-    for i in std.num.min(rows.0, end)..end {
-        wanted.push(core.music.Art { url: s.tracks[i].art.clone() })
-    }
-    want_cards(mut wanted, s.albums)
-    want_cards(mut wanted, s.artists)
-    want_cards(mut wanted, s.playlists)
-    if s.page is .Now {
-        for i in 0..std.num.min(s.upcoming.len(), UPCOMING_COVERS_MAX) {
-            wanted.push(core.music.Art { url: s.upcoming[i].art.clone() })
-        }
-    }
-    for i in 0..std.num.min(s.library.len(), LIBRARY_COVERS_MAX) {
-        wanted.push(core.music.Art { url: s.library[i].art.clone() })
-    }
-    for art in s.covers.want(wanted) { send(mut s, .LoadCover { art: art.clone() }) }
+/// It did not come. It is tried again after a pause, unless it is `gone` for good.
+pub fn Covers.lose(mut c: Covers, art: core.music.Art, gone: bool, now_ms: u64) {
+    if !c.settle(art) { return }
+    let tries = if c.failures.lookup(art.url) is .Some(f) { f.tries + 1 } else { 1 }
+    if c.failures.len() >= FAILURES_MAX && !c.failures.contains(art.url) { c.failures.clear() }
+    let again_ms = now_ms + (TRY_AGAIN_MS << (std.num.min(tries, TRIES_MAX) - 1))
+    c.failures.insert(art.url.clone(), Failure { tries, again_ms, gone })
+}
+
+/// The window had no room for it. Whatever is out of sight makes some, and it comes again later.
+pub fn Covers.refuse(mut c: Covers, art: core.music.Art, now_ms: u64) {
+    c.retire(c.all.keys(), REFUSED_LEAVE)
+    c.lose(art, false, now_ms)
 }

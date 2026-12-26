@@ -1,0 +1,88 @@
+namespace app.prints
+
+priv bundle Pretended = { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Null }
+
+priv fn some(most: u64 = MOST) -> Prints {
+    Prints.new(.Some(app.platform.Folders { data: "/data", cache: "/cache" }), most)
+}
+
+priv fn days(n: i64) -> std.time.Duration { std.time.millis(n * 24 * 60 * 60 * 1000) }
+
+priv fn text(p: Prints, url: str) -> str needs { Disk } {
+    let .Some(b) = p.find(url) else { return "none" }
+    b.into_str_lossy()
+}
+
+test "a kept cover is there again, for the next Lubdub too" {
+    provide { Pretended } {
+        assert some().keep("https://a/1", std.bytes.of_str("one").view_of())
+        assert some().keep("https://a/2", std.bytes.of_str("two").view_of())
+        assert text(some(), "https://a/1") == "one" && text(some(), "https://a/2") == "two"
+        assert text(some(), "https://a/3") == "none"
+        // The address, which may hold anything, is no part of the name.
+        for e in std.sys.Fs.list("/cache/covers")? { assert e.name.len() == 64 }
+    }
+}
+
+test "a file that is broken or too old counts as missing, and goes" {
+    provide { Pretended } {
+        let p = some()
+        for wrong in ["", "lubdub 1 ", "lubdub 1 00000000x0one", "something else that is long"] {
+            assert p.keep("https://a/1", std.bytes.of_str("one").view_of())
+            let name = std.sys.Fs.list("/cache/covers")?[0].name
+            std.sys.Fs.write("/cache/covers/$name", std.bytes.of_str(wrong))?
+            assert text(p, "https://a/1") == "none" && !p.has("https://a/1")
+        }
+        assert p.keep("https://a/1", std.bytes.of_str("one").view_of())
+        std.sys.Clock.Test.advance(days(29))
+        assert text(p, "https://a/1") == "one"
+        // Using it does not make it younger.
+        std.sys.Clock.Test.advance(days(2))
+        assert text(p, "https://a/1") == "none" && !p.has("https://a/1")
+    }
+}
+
+test "when there are too many, the least recently used go first" {
+    provide { Pretended } {
+        let p = some(5 * (HEAD_LEN + 3 + SEAL_LEN))
+        for i in 0..10u64 {
+            assert p.keep("https://a/$i", std.bytes.of_str("abc").view_of())
+        }
+        std.sys.Clock.Test.advance(days(1))
+        for i in [0u64, 2, 9] { assert text(p, "https://a/$i") == "abc" }
+        p.sweep()
+        let left = [i for i in 0..10u64 if p.has("https://a/$i")]
+        assert left.len() == 5
+        for i in [0u64, 2, 9] { assert left.contains(i) }
+        std.sys.Clock.Test.advance(days(31))
+        p.sweep()
+        assert std.sys.Fs.list("/cache/covers")?.is_empty()
+    }
+}
+
+test "after signing out nothing is left, and half a download never stays for long" {
+    provide { Pretended } {
+        let p = some()
+        assert p.keep("https://a/1", std.bytes.of_str("one").view_of())
+        let half = p.landing("https://a/2", 7) ?? ""
+        std.sys.Fs.write(half, std.bytes.of_str("ha"))?
+        assert half != (p.landing("https://a/2", 8) ?? "")
+        p.sweep()
+        assert app.platform.is_there(half)
+        std.sys.Clock.Test.advance(days(2))
+        p.sweep()
+        assert !app.platform.is_there(half) && p.has("https://a/1")
+        assert p.clear() && !p.has("https://a/1")
+        assert p.clear()
+    }
+}
+
+test "without a folder nothing is kept, and nothing breaks" {
+    provide { Pretended } {
+        let p = Prints.new(.None)
+        assert !p.keep("https://a/1", std.bytes.of_str("one").view_of())
+        assert text(p, "https://a/1") == "none" && p.landing("https://a/1", 1).is_none()
+        p.sweep()
+        assert p.clear()
+    }
+}

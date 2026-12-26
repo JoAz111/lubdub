@@ -16,19 +16,24 @@ priv fn stage_side(width: f32, height: f32) -> f32 {
     std.num.max(std.num.min(std.num.min(width * 0.48, room), STAGE_MAX), STAGE_MIN)
 }
 
-priv fn now_page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn now_page(
+    s: core.state.State,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     let .Some(t) = s.player.track else {
         still(width, mut v)
         return
     }
     let side = stage_side(width, v.vp().h)
-    glow(app.look.color(s.covers.of(t.poster(), .Huge).tint), mut v)
+    glow(app.look.color(s.covers.of(t.poster(), .Huge, t.art).tint), mut v)
     v.row("now", ui.Box { w: .Fill, h: .Fill, gap: app.look.GAP, pad: page_pad() }) { mut v =>
         v.col("song", ui.Box { w: .Fixed(side), h: .Fill, gap: 18.0 }) { mut v =>
-            cover(mut v, s, "art", t.poster(), side, app.look.RADIUS)
+            cover(mut v, s, "art", t.poster(), t.art, side, app.look.RADIUS, mut places)
             caption(s, t, side, mut v)
         }
-        next_up(s, width - side - app.look.GAP, mut v)
+        next_up(s, width - side - app.look.GAP, mut v, mut places)
     }
 }
 
@@ -76,7 +81,12 @@ priv fn source(s: core.state.State) -> Option<core.music.Link> {
 /// Soloist tells of ten by itself.
 priv const NEXT_MAX: u64 = 10
 
-priv fn next_up(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn next_up(
+    s: core.state.State,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     let ground = v.style(ui.Style {
         radius: 12.0,
         bg: .Some(app.look.color(app.look.GROUND).with_alpha(0.55)),
@@ -93,7 +103,7 @@ priv fn next_up(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>)
         }
         v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
             for i in 0..std.num.min(s.upcoming.len(), NEXT_MAX) {
-                next_row(s, i, width - 12.0, mut v)
+                next_row(s, i, width - 12.0, mut v, mut places)
             }
             if s.upcoming.is_empty() {
                 v.row("none", ui.Box { pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
@@ -105,7 +115,13 @@ priv fn next_up(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>)
 }
 
 /// Soloist can only go on by one song, so a press opens the menu instead of playing this one.
-priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+priv fn next_row(
+    s: core.state.State,
+    i: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
     let t = s.upcoming[i]
     let paper = app.look.color(app.look.INK)
     let lit = v.style(ui.Style {
@@ -124,7 +140,7 @@ priv fn next_row(s: core.state.State, i: u64, width: f32, mut v: ui.View<core.st
             "row",
             ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) },
         ) { mut v =>
-            cover(mut v, s, "art", t.art, 40.0, app.look.RADIUS_SMALL)
+            cover(mut v, s, "art", t.art, "", 40.0, app.look.RADIUS_SMALL, mut places)
             v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
                 line(mut v, "title", t.title, names_w, font(14.0, app.look.MEDIUM), app.look.INK)
                 links(mut v, "by", t.artists, names_w, font(12.0), app.look.MUTED)

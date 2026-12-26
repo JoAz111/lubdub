@@ -67,7 +67,8 @@ priv fn sight(
     let leased = r.take_slot(at)
     let .Some(slot) = move leased else { return s.sight }
     let seen = core.state.Sight {
-        y: slot.session.scene.eph.scroll_of(app.view.rows_id(s)),
+        y: slot.session.scene.scroll_of(app.view.rows_id(s)),
+        side_y: slot.session.scene.scroll_of(app.view.lists_id()),
         h: slot.session.scene.vp().h,
         menu: app.view.menu_place(s, slot.session.scene),
     }
@@ -75,12 +76,51 @@ priv fn sight(
     seen
 }
 
+/// Puts a cover where it is to be seen.
+priv fn hang(
+    mut s: core.state.State,
+    mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
+    art: core.music.Art,
+    move cover: image.Image,
+) needs { app.panel.Panel, ui.WindowHost } {
+    // Scrolled past, or the page was left.
+    if !s.covers.expects(art) { return }
+    if art.size is .Panel {
+        app.panel.Panel.paint(art.url, cover)
+        return s.covers.hand_over(art)
+    }
+    let id = ui.ImageId.none()
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        id = w.upload_image(cover.pixels, cover.w.to_u64(), cover.h.to_u64())
+    }
+    if id.is_none() { s.covers.refuse(art, s.now_ms) }
+    else { s.covers.hang(art, id.raw, app.look.tint(cover.pixels)) }
+}
+
+/// What the window can see, and how far every cover that it described is from that.
+priv fn take_in(
+    mut s: core.state.State,
+    mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
+    places: app.view.Places,
+) {
+    let seen = sight(s, mut r)
+    core.state.see(mut s, seen)
+    let spotted: Vec<core.state.Spotted> = []
+    if r.find_slot(ui.app.MAIN) is .Some(at) {
+        let leased = r.take_slot(at)
+        if move leased is .Some(slot) {
+            spotted = places.spotted(slot.session.scene)
+            r.restore_slot(at, move slot)
+        }
+    }
+    core.state.look(mut s, spotted, app.view.rows_in_sight(s))
+}
+
 /// Hands over what the state asked for, and takes in what came back. Returns whether anything did.
 priv fn work(
     mut s: core.state.State,
     mut r: ui.app.Runner<ui.app.Main, core.state.Msg>,
 ) -> bool needs { app.Outside, app.panel.Panel, ui.WindowHost } {
-    core.state.look(mut s, app.view.in_sight(s))
     for image in std.mem.take(mut s.covers.retired) {
         let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(ui.ImageId { raw: image }) }
     }
@@ -96,15 +136,7 @@ priv fn work(
     for parcel in move app.Outside.collect(s.now_ms) {
         match move parcel {
             .News(news) => core.state.receive(mut s, news)
-            .Picture { art, w, h, pixels } => if art.size is .Panel {
-                app.panel.Panel.paint(art.url, image.Image { w, h, pixels })
-            } else {
-                let id = ui.ImageId.none()
-                let _ = r.with_window(ui.app.MAIN) { mut window =>
-                    id = window.upload_image(pixels, w.to_u64(), h.to_u64())
-                }
-                s.covers.hang(art, id.raw, app.look.tint(pixels))
-            }
+            .Picture { art, w, h, pixels } => hang(mut s, mut r, art, image.Image { w, h, pixels })
         }
         changed = true
     }
@@ -134,6 +166,10 @@ priv fn play(o: Options) -> u8
         else { ui.app.Runner.open<ui.app.Main, core.state.Msg>() }
     let code: u8 = 0
     let hung: u64 = 0
+    let places = app.view.Places.new()
+    // The turns left in which Blood may not wait. Whatever happens in a turn is drawn in the next
+    // one, and only then does the window know which covers are where.
+    let brisk: u64 = 1
     // Ends: when the window closes, or once the picture is saved.
     loop {
         // An answer may ask for more, such as the cover of a song that just came in.
@@ -146,7 +182,10 @@ priv fn play(o: Options) -> u8
                 app.Outside.hang_bell(window)
                 hung = window
             }
-            if work(mut s, mut r) { r.invalidate(ui.app.MAIN) }
+            if work(mut s, mut r) {
+                r.invalidate(ui.app.MAIN)
+                brisk = 1
+            }
             if s.outbox.is_empty() { break }
         }
         if s.load is .Ready && std.mem.take(mut wish) is .Some(uri) {
@@ -156,13 +195,19 @@ priv fn play(o: Options) -> u8
         // Its button has to be drawn before it can open beside it.
         if wants_menu && wish.is_none() { core.state.update(mut s, .Menu { spot: .Playing }) }
         let before = (app.view.in_sight(s), s.sight.menu)
-        core.state.see(mut s, sight(s, mut r))
+        take_in(mut s, mut r, places)
         if s.menu.is_some() { wants_menu = false }
         if (app.view.in_sight(s), s.sight.menu) != before { r.invalidate(ui.app.MAIN) }
+        // A new page, or covers to ask for.
+        let waits = brisk == 0 && s.outbox.is_empty()
+        if waits { brisk = 1 } else {
+            brisk = 0
+            r.wake_now()
+        }
         let going = r.next(
             mut s,
             { s, mut sh => shell(s, o, mut sh) },
-            { _, s, mut v => app.view.draw(s, mut v) },
+            { _, s, mut v => places = app.view.describe(s, mut v) },
             { mut s, move msg, mut cmds =>
                 s.now_ms = now_ms()
                 app.view.hear(mut s, msg, mut cmds)
@@ -197,9 +242,6 @@ priv bundle Computer = {
     ui.desktop.Host,
 }
 
-/// How many covers may wait to be fetched.
-priv const COVERS_MAX: u64 = 1_024
-
 /// Joins the window to Spotify.
 priv fn live(o: Options) -> u8 needs { Computer } fails { std.sys.IoError } {
     let bell = app.bell.Bell.new()
@@ -208,11 +250,11 @@ priv fn live(o: Options) -> u8 needs { Computer } fails { std.sys.IoError } {
     defer desk.release()
     let library = app.library.Desk.open()
     defer library.release()
-    let wanted = std.sync.Channel.new<core.music.Art>(COVERS_MAX)
-    defer std.sync.Channel.release(move wanted)
+    let covers = app.line.Line.new()
+    defer covers.release()
     let box = std.sync.Channel.new<app.Parcel>(app.MAIL_MAX)
     defer std.sync.Channel.release(move box)
-    together(o, app.platform.folders(), desk, library, wanted, box, bell)
+    together(o, app.platform.folders(), desk, library, covers, box, bell)
 }
 
 /// Runs the window beside the threads that serve it, and ends them when it closes.
@@ -221,24 +263,28 @@ priv fn together(
     folders: Option<app.platform.Folders>,
     desk: app.link.Desk,
     library: app.library.Desk,
-    wanted: std.sync.Channel<core.music.Art>,
+    covers: app.line.Line,
     box: std.sync.Channel<app.Parcel>,
     bell: app.bell.Bell,
 ) -> u8 needs { Computer } {
-    provide { app.Mail.Window(box, bell), app.Vault.System, app.Web.Curl } {
+    provide {
+        app.Mail.Window(box, bell), app.Vault.System, app.Web.Curl, app.covers.Courier.Curl,
+    } {
+        let prints = app.prints.Prints.new(folders)
         scope {
             let sound = fork { app.link.run(folders, desk) }
             let account = fork { app.library.run(folders, library, .Account) }
             let tracks = fork { app.library.run(folders, library, .Tracks) }
             let presses = fork { app.library.run(folders, library, .Presses) }
-            let one = fork { app.covers.run(wanted) }
-            let two = fork { app.covers.run(wanted) }
-            let three = fork { app.covers.run(wanted) }
-            let four = fork { app.covers.run(wanted) }
-            let code = provide { app.Outside.Live(desk, library, wanted, box, bell) } { play(o) }
+            // As many as `app.line` says.
+            let one = fork { app.covers.read(covers, prints) }
+            let two = fork { app.covers.read(covers, prints) }
+            let three = fork { app.covers.fetch(covers, prints) }
+            let four = fork { app.covers.fetch(covers, prints) }
+            let code = provide { app.Outside.Live(desk, library, covers, box, bell) } { play(o) }
             // Closed first, so that nobody waits for a window that is gone.
             box.close()
-            wanted.close()
+            covers.close()
             desk.shut()
             library.shut()
             sound.join_ok()

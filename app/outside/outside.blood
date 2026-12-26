@@ -26,6 +26,8 @@ pub shareable service Mail {
 
 /// A full box makes a thread wait for the window, and a closed one means that the window is gone.
 pub const MAIL_MAX: u64 = 256
+/// How many of them the window takes in one turn.
+priv const PARCELS_MAX: u64 = 32
 
 pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
     needs { app.platform.Rope }
@@ -39,7 +41,7 @@ pub layer Mail.Window(box: std.sync.Channel<Parcel>, bell: app.bell.Bell): Mail
 pub layer Outside.Live(
     link: app.link.Desk,
     library: app.library.Desk,
-    wanted: std.sync.Channel<core.music.Art>,
+    covers: app.line.Line,
     box: std.sync.Channel<Parcel>,
     bell: app.bell.Bell,
 ): Outside needs { app.panel.Panel, ui.desktop.Host } {
@@ -51,7 +53,10 @@ pub layer Outside.Live(
             .FindAccount => library.tell(.FindAccount)
             .SignIn { id } => library.tell(.SignIn { id })
             .StopSignIn => library.tell(.StopSignIn)
-            .SignOut => library.tell(.SignOut)
+            .SignOut => {
+                library.tell(.SignOut)
+                covers.forget()
+            }
             .LoadLibrary => library.tell(.Library)
             .LoadTracks { visit, list, keep } => library.tell(.Tracks { visit, list, keep })
             .LoadHome { visit, range } => library.tell(.Home { visit, range })
@@ -70,17 +75,15 @@ pub layer Outside.Live(
             .OpenPage { url } => if (try ui.desktop.open_url(url)).is_err() {
                 return .Some(.Trouble(.NoBrowser))
             }
-            // The state asks for fewer at once than there is room.
-            .LoadCover { art } => if wanted.try_send(art.clone()).is_err() {
-                return .Some(.NoCover { art })
-            }
+            .LoadCovers(order) => covers.put(order)
         }
         .None
     }
     fn collect(_now_ms: u64) -> Vec<Parcel> {
         bell.answer()
         let out: Vec<Parcel> = []
-        for _ in 0..MAIL_MAX {
+        // The rest comes with the next turn, so that no frame is late because of many covers.
+        for _ in 0..PARCELS_MAX {
             match box.try_recv() {
                 .Ok(parcel) => out.push(parcel)
                 .Err(_) => break
