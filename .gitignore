@@ -1,0 +1,12 @@
+# Blood build output and cache
+.blood/
+/build/
+
+# Never commit credentials or Spotify's Soloist binary
+.env
+.env.*
+*.key
+/soloist/
+/soloist_release_*
+
+.DS_Store
