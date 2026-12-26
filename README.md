@@ -54,6 +54,9 @@ You need Spotify Premium and your own
    blood run --release app.main
    ```
 
+   On a Mac, `blood run bundle.main -- --to /Applications` makes an app with an icon instead, which
+   starts like any other. With Xcode installed, the icon is the one with the glass.
+
 3. Paste your Soloist key when Lubdub asks for it. Then pick “Lubdub” once in the list of devices
    in Spotify's own app.
 4. To see your library, make your own free

@@ -1,0 +1,6 @@
+namespace bundle
+
+test "the version comes from the manifest" {
+    assert version_in("Package {\n    name: \"app\"\n    version: \"1.2.3\"\n}") == .Some("1.2.3")
+    assert version_in("Package { name: \"app\" }").is_none()
+}

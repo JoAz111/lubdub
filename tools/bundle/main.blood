@@ -1,0 +1,126 @@
+/// `blood run bundle.main` makes `out/Lubdub.app`. It is signed for this Mac only: to hand it to
+/// others, it needs a signature from Apple's developer program and a look from Apple.
+namespace bundle
+
+/// Makes Lubdub.app, which a Mac starts like any other app.
+@derive(cli.Command)
+@cli.Command(name: "bundle")
+priv struct Options {
+    @cli.Command(help: "Also copy it to this folder, over the one that is there")
+    to: Option<str>,
+}
+
+priv const APP: str = "out/Lubdub.app"
+priv const ICON: str = "assets/icon/Lubdub.icon"
+/// The icon for a Mac without Xcode, which cannot draw the layers of the other one.
+priv const FLAT_ICON: str = "assets/icon/lubdub.icns"
+priv const STEP_LIMIT_NS: u64 = 1_200_000_000_000
+
+/// Soloist, which Lubdub starts, waits in the local network for Spotify's own app to pair with it.
+/// macOS asks the listener about that in the name of Lubdub.
+priv const FACTS: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Lubdub</string>
+    <key>CFBundleDisplayName</key><string>Lubdub</string>
+    <key>CFBundleIdentifier</key><string>io.github.joaz111.lubdub</string>
+    <key>CFBundleExecutable</key><string>Lubdub</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>VERSION</string>
+    <key>CFBundleVersion</key><string>VERSION</string>
+    <key>CFBundleIconFile</key><string>Lubdub</string>
+    <key>CFBundleIconName</key><string>Lubdub</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Lubdub shows up in Spotify's list of devices, so that you can pair it.</string>
+</dict>
+</plist>
+"#
+
+priv bundle Computer = { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+
+priv fn run(program: str, args: Vec<str>) needs { Computer } fails {
+    std.sys.IoError, std.sys.Nonzero
+} {
+    std.sys.Stdio.eprintln("== $program ${std.text.join(args, " ")}")
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.timeout_ns = STEP_LIMIT_NS
+    let _ = std.sys.Process.run(command)?
+}
+
+/// The version that `manifest` names. `.None` when it names none.
+pub fn version_in(manifest: str) -> Option<str> {
+    for line in manifest.lines() {
+        let words = line.trim().split("\"")
+        if words.len() == 3 && words[0] == "version: " { return .Some(words[1].clone()) }
+    }
+    .None
+}
+
+/// Puts the icon in place, with its layers when Xcode is there to prepare them.
+priv fn draw(resources: str) needs { Computer } fails { std.sys.IoError } {
+    try {
+        run("xcrun", [
+            "actool", ICON.clone(), "--compile", resources.clone(), "--platform", "macosx",
+            "--minimum-deployment-target", "15.0", "--app-icon", "Lubdub",
+            "--output-partial-info-plist", "out/icon.plist",
+        ])?
+    } catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bundle: without Xcode, the icon has no glass")
+            std.sys.Fs.write("$resources/Lubdub.icns", std.sys.Fs.read(FLAT_ICON)?)?
+        }
+    }
+}
+
+priv fn make(o: Options) -> bool needs { Computer } fails {
+    std.sys.IoError, std.sys.Nonzero, std.Malformed
+} {
+    let .Some(version) = version_in(std.sys.Fs.read_text("app/package.blood")?) else {
+        std.sys.Stdio.eprintln("bundle: app/package.blood names no version")
+        return false
+    }
+    // What an older version left behind must not end up in this one.
+    if std.sys.Fs.exists(APP)? { std.sys.Fs.remove_tree(APP)? }
+    let (programs, resources) = ("$APP/Contents/MacOS", "$APP/Contents/Resources")
+    std.sys.Fs.make_dir_all(programs)?
+    std.sys.Fs.make_dir_all(resources)?
+    run("blood", ["build", "--release", "app.main", "-o", "$programs/Lubdub"])?
+    draw(resources)?
+    std.sys.write_text("$APP/Contents/Info.plist", FACTS.replace("VERSION", version))?
+    run("codesign", ["--force", "--sign", "-", APP.clone()])?
+    run("codesign", ["--verify", "--strict", APP.clone()])?
+    let place = APP.clone()
+    if o.to is .Some(folder) {
+        place = std.path.join(folder, "Lubdub.app")
+        if std.sys.Fs.exists(place)? { std.sys.Fs.remove_tree(place)? }
+        run("ditto", [APP.clone(), place.clone()])?
+    }
+    std.sys.Stdio.write_out("$place\n")?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            if make(cli.parse<Options>(std.os.args())?)? { 0 } else { 1 }
+        } catch {
+            std.sys.IoError { path, .. } => stop("cannot use $path")
+            std.sys.Nonzero { output } => stop(output.stderr)
+            std.Malformed { .. } => stop("app/package.blood is not UTF-8 text")
+            u => cli.report(u)
+        }
+    }
+}
+
+priv fn stop(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bundle: $why")
+    2
+}

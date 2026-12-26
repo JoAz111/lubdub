@@ -90,7 +90,8 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     if o.quick { return true }
     // Named, because Blood refuses parts of its own `objc` that nobody uses.
     for job in ["check", "lint"] {
-        if !blood_passes([job.clone(), "app", "core", "tools/check"])? { return false }
+        let ours: Vec<str> = [job.clone(), "app", "core", "tools/bundle", "tools/check"]
+        if !blood_passes(ours)? { return false }
     }
     // Everything but the last step, which needs a computer with that system.
     for system in ["linux-x64", "windows-x64"] {

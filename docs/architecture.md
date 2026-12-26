@@ -424,4 +424,6 @@ The window shows and controls what Soloist plays. It passes when:
 **2. Your library.** Done. Sign-in, playlists, Liked Songs, real covers, and starting a song inside a
 playlist.
 
-**3. Everyday use.** Search and the media keys on the Mac are done. Then the queue, the cache, an app icon and an installer.
+**3. Everyday use.** Search, the media keys on the Mac, covers on disk and `Lubdub.app`, which
+`tools/bundle` makes, are done. Then the queue, and an app to download: that one needs a signature
+from Apple's developer program.
