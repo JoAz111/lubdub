@@ -692,3 +692,25 @@ test "new albums open from the first page, and leave with whoever signs out" {
     receive(mut s, .Fresh(core.music.Fresh { yours: [album] }))
     assert s.fresh == core.music.Fresh {}
 }
+
+test "the sidebar shows one kind or all, and never nothing" {
+    let s = State { account: .SignedIn }
+    let uris = [core.music.LIKED.clone(), "spotify:playlist:a", "spotify:playlist:b",
+        "spotify:album:c", "spotify:artist:d", "spotify:artist:e"]
+    receive(mut s, .Library { items: [list(u) for u in uris], complete: [.Album, .Artist] })
+    assert s.shown_lists() == (0, 6)
+    for (kind, want) in [
+        (core.music.Kind.Playlist, (0u64, 3u64)), (.Album, (3, 4)), (.Artist, (4, 6)),
+    ] {
+        s.sight.side_y = 90.0
+        update(mut s, .Sort { kind })
+        assert s.shown_lists() == want && s.sight.side_y == 0.0
+    }
+    // Once more, and all are back.
+    update(mut s, .Sort { kind: .Artist })
+    assert s.shown_lists() == (0, 6)
+    // The only album is dropped while only albums show.
+    update(mut s, .Sort { kind: .Album })
+    receive(mut s, .Library { items: [list("spotify:playlist:a")], complete: [.Album, .Artist] })
+    assert s.shown_lists() == (0, 1)
+}

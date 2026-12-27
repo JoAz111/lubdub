@@ -36,10 +36,12 @@ priv struct Glance { spotted: Vec<Spotted>, rows: (u64, u64), lists: (u64, u64) 
 
 priv fn glance(s: State) -> Glance {
     let spotted: Vec<Spotted> = []
-    let lists = around(s.sight.side_y, s.library.len())
+    let (least, most) = s.shown_lists()
+    let near = around(s.sight.side_y, most - least)
+    let lists = (least + near.0, least + near.1)
     for i in lists.0..lists.1 {
         let art = core.music.Art { url: s.library[i].art.clone() }
-        let away = away_of(i.to_f32() * ROW - s.sight.side_y)
+        let away = away_of((i - least).to_f32() * ROW - s.sight.side_y)
         spotted.push(Spotted { art, strip: .Side, away })
     }
     let rows = around(s.sight.y, s.tracks.len())

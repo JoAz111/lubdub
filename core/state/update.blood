@@ -117,6 +117,7 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     if account is .Browser { return }
     // Someone else may be next.
     s.library = []
+    s.sorted = .None
     s.complete = []
     s.likes = .None
     s.pledges = []
@@ -227,6 +228,11 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .ToggleStage => {
             if s.sound is .Ready && s.player.track.is_some() { s.shows_stage = !s.shows_stage }
+        }
+        .Sort { kind } => {
+            s.sorted = if s.sorted == .Some(kind) { .None } else { .Some(kind) }
+            s.sight.side_y = 0.0
+            s.side_drift = Drift {}
         }
         .ToggleQueue => s.shows_queue = !s.shows_queue
         .ShowHome => show_home(mut s)

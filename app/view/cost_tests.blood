@@ -94,11 +94,11 @@ test "the sidebar describes only what is in sight, from top to end" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         // The gaps keep every row in its place.
-        let a = w.rect_of(lists_id().index(first)) ?? ui.Rect.zero()
-        let b = w.rect_of(lists_id().index(end - 1)) ?? ui.Rect.zero()
+        let a = w.rect_of(lists_id(s).index(first)) ?? ui.Rect.zero()
+        let b = w.rect_of(lists_id(s).index(end - 1)) ?? ui.Rect.zero()
         assert a.h > 0.0
         assert std.f32.abs(b.y - a.y - (end - 1 - first).to_f32() * app.look.ROW_H) < 1.0
-        let lists = w.rect_of(lists_id()) ?? ui.Rect.zero()
+        let lists = w.rect_of(lists_id(s)) ?? ui.Rect.zero()
         let want = lists.y + app.look.APART + first.to_f32() * app.look.ROW_H
         assert std.f32.abs(a.y - want) < 1.0
     }

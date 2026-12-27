@@ -28,6 +28,9 @@ priv fn flaws(move s: core.state.State, name: str) -> Vec<str> {
 test "every page is laid out well and can be read, in every size" {
     let (s, stage) = house()
     let all = flaws(s.clone(), "home")
+    core.state.update(mut s, .Sort { kind: .Album })
+    all.append_move(flaws(s.clone(), "only albums"))
+    core.state.update(mut s, .Sort { kind: .Album })
     core.state.update(mut s, .Find)
     settle(mut s, mut stage)
     assert s.fresh.all.len() > 0

@@ -72,14 +72,19 @@ pub fn in_sight(s: core.state.State) -> (u64, u64) {
     rows_near(rows_seen(s.sight.y, s.sight.h, ROWS_TOP), all)
 }
 
-/// The lists of the sidebar that can be seen.
+/// The lists of the sidebar that can be seen, by their places in the library.
 pub fn lists_seen(s: core.state.State) -> (u64, u64) {
-    rows_seen(s.sight.side_y, s.sight.h, app.look.APART)
+    let (least, _) = s.shown_lists()
+    let (first, end) = rows_seen(s.sight.side_y, s.sight.h, app.look.APART)
+    (least + first, least + end)
 }
 
 /// Which lists of the sidebar to describe, however large the library is.
 pub fn lists_in_sight(s: core.state.State) -> (u64, u64) {
-    rows_near(lists_seen(s), s.library.len())
+    let (least, most) = s.shown_lists()
+    let seen = rows_seen(s.sight.side_y, s.sight.h, app.look.APART)
+    let (first, end) = rows_near(seen, most - least)
+    (least + first, least + end)
 }
 
 /// Stands in for `rows` rows that are not described, so that the others keep their place.
@@ -100,9 +105,14 @@ pub fn rows_id(s: core.state.State) -> ui.Id {
     place.child(rows_key(s))
 }
 
+/// Each kind keeps its own place.
+priv fn lists_key(s: core.state.State) -> str {
+    if s.sorted is .Some(kind) { "lists$kind" } else { "lists" }
+}
+
 /// The lists in the sidebar, which scroll too.
-pub fn lists_id() -> ui.Id {
-    ui.key("window").child("root").child("top").child("side").child("lists")
+pub fn lists_id(s: core.state.State) -> ui.Id {
+    ui.key("window").child("root").child("top").child("side").child(lists_key(s))
 }
 
 /// The songs in sight, when each has its own cover and not all of them are described.

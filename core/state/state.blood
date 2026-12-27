@@ -46,6 +46,8 @@ pub enum Msg {
     ToggleStage
     /// What comes next, beside the page.
     ToggleQueue
+    /// Shows only this kind in the sidebar, or everything again.
+    Sort { kind: core.music.Kind }
     ShowHome
     ShowSettings
     Choose { choice: core.settings.Choice }
@@ -210,6 +212,8 @@ pub struct State {
     pub player: core.player.Player = core.player.Player {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
+    /// The only kind that the sidebar shows.
+    pub sorted: Option<core.music.Kind> = .None
     /// The kinds of which [[library]] holds all. Only of these we know what is not kept.
     pub complete: Vec<core.music.Kind> = []
     /// The addresses of the liked songs. `.None` until we know them.
@@ -293,6 +297,22 @@ pub fn State.has_cards(s: State) -> bool {
 
 pub fn State.collection(s: State) -> Option<core.music.Collection> {
     if s.page is .List { list } { .Some(list.clone()) } else { .None }
+}
+
+/// Which of the library the sidebar shows, `first..end`. The library is in the order of the kinds,
+/// so those of one kind lie together. The liked songs count as a playlist.
+pub fn State.shown_lists(s: State) -> (u64, u64) {
+    let whole = (0u64, s.library.len())
+    let .Some(kind) = s.sorted else { return whole }
+    let (first, end): (u64, u64) = (0, 0)
+    for i in 0..s.library.len() {
+        let of = s.library[i].kind()
+        if !(of == kind || of is .Liked && kind is .Playlist) { continue }
+        if end == 0 { first = i }
+        end = i + 1
+    }
+    // The last one of its kind is gone.
+    if end == 0 { whole } else { (first, end) }
 }
 
 /// The position to show: under the hand that holds the bar, or where the song is.

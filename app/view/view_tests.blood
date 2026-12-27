@@ -273,3 +273,23 @@ test "a list of ten thousand songs describes only what is in sight, from top to 
     s.tracks.truncate(3)
     assert in_sight(s) == (0, 3)
 }
+
+test "a press above the sidebar leaves only the albums, and their covers are asked for" {
+    let (s, _) = house()
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    s.sight.h = 760.0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let side = ui.key("window").child("root").child("top").child("side")
+    press(mut w, mut s, side.child("sorts").child("Albums"), 0.5)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let (first, end) = s.shown_lists()
+    assert end - first == 2 && s.library[first].kind() is .Album
+    assert lists_in_sight(s) == (first, end)
+    let top = w.rect_of(lists_id(s).index(first)) ?? ui.Rect.zero()
+    let lists = w.rect_of(lists_id(s)) ?? ui.Rect.zero()
+    assert top.h > 0.0 && std.f32.abs(top.y - lists.y - app.look.APART) < 1.0
+    assert w.rect_of(lists_id(s).index(0)).is_none()
+    press(mut w, mut s, lists_id(s).index(first), 0.5)
+    assert s.page is .List { list } && list.uri == s.library[first].uri
+}

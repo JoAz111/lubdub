@@ -75,7 +75,7 @@ priv fn sight(
     let .Some(slot) = move leased else { return s.sight }
     let seen = core.state.Sight {
         y: slot.session.scene.scroll_of(app.view.rows_id(s)),
-        side_y: slot.session.scene.scroll_of(app.view.lists_id()),
+        side_y: slot.session.scene.scroll_of(app.view.lists_id(s)),
         h: slot.session.scene.vp().h,
         menu: app.view.menu_place(s, slot.session.scene),
     }

@@ -38,14 +38,35 @@ priv fn sidebar(
             nav_item(mut v, "settings", "gearshape.fill", "Settings", wide, s.page is .Settings,
                 .ShowSettings)
         }
+        if wide { sorts(s, mut v) }
         v.scroll(
-            "lists",
+            lists_key(s),
             ui.Box { h: .Fill, pad: ui.Insets.xy(app.look.APART, app.look.APART) },
         ) { mut v =>
             let (first, end) = lists_in_sight(s)
-            rows_gap(mut v, "above", first)
+            let (least, most) = s.shown_lists()
+            rows_gap(mut v, "above", first - least)
             for i in first..end { side_item(s, s.library[i], i, width, mut v, mut places) }
-            rows_gap(mut v, "below", s.library.len() - end)
+            rows_gap(mut v, "below", most - end)
+        }
+    }
+}
+
+priv const SORTS: [(core.music.Kind, str); 3] = [
+    (.Playlist, "Playlists"), (.Album, "Albums"), (.Artist, "Artists"),
+]
+
+/// Which kind to show below, once there is more than one. Pressing it again shows them all.
+priv fn sorts(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    if s.library.is_empty() || s.library[0].kind() == s.library[s.library.len() - 1].kind() {
+        return
+    }
+    let pad = ui.Insets { left: app.look.APART, top: app.look.APART, right: 0.0, bottom: 0.0 }
+    v.row("sorts", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+        for (kind, name) in SORTS {
+            let on = s.sorted == .Some(kind)
+            quiet_button(mut v, name, name, if on { app.look.INK } else { app.look.FAINT },
+                .Sort { kind })
         }
     }
 }

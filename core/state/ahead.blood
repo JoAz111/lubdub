@@ -56,13 +56,13 @@ priv fn distance(away: f32, up: bool, screen: f32) -> Option<f32> {
 /// The covers of a long strip that the window has not described yet, as if it had. `rows` are those
 /// in sight.
 priv fn undescribed(s: State, strip: Strip, rows: (u64, u64), screen: f32) -> Vec<Spotted> {
-    let all = match strip { .Page => s.tracks.len(), .Side => s.library.len() }
+    let (least, all) = match strip { .Page => (0u64, s.tracks.len()), .Side => s.shown_lists() }
     let (first, end) = (std.num.min(rows.0, all), std.num.min(rows.1, all))
     let out: Vec<Spotted> = []
     if end <= first { return out }
     let one = screen / (end - first).to_f32()
     let reach = (STORED_AHEAD * (end - first).to_f32()).to_u64()
-    for i in first.saturating_sub(reach)..std.num.min(end + reach, all) {
+    for i in std.num.max(first.saturating_sub(reach), least)..std.num.min(end + reach, all) {
         if i >= first && i < end { continue }
         let away = if i < first { 0.0 - (first - i).to_f32() } else { (i + 1 - end).to_f32() }
         let url = match strip { .Page => s.tracks[i].art, .Side => s.library[i].art }
