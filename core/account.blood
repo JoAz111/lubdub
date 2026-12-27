@@ -50,7 +50,11 @@ pub enum Trouble {
 pub fn Trouble.advice(t: Trouble) -> str {
     match t {
         .Offline => "Spotify did not answer. Check your connection."
-        .Busy { minutes } => "Spotify asks us to wait. Try again in $minutes min."
+        .Busy { minutes } => if minutes < 90 {
+            "Spotify asks us to wait. Try again in $minutes min."
+        } else {
+            "Spotify asks us to wait. Try again in about ${(minutes + 30) / 60} hours."
+        }
         .Expired => "Spotify ended the sign-in. Sign in again."
         .Denied => "The sign-in was cancelled in the browser."
         .TimedOut => "Nobody came back from the browser. Try again."

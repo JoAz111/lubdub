@@ -78,7 +78,7 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.Web` | A service: requests to Spotify through `curl` | Know what they mean | Built |
 | `app.Vault` | A service: the refresh token, in the system's own store | Hold anything else | Built, not on Windows |
 | `app.signin` | One sign-in, from Spotify's page back to us | Keep the token | Built |
-| `app.session` | Tokens, their renewal, and breaks that Spotify wants | Know about lists | Built |
+| `app.session` | Tokens, their renewal, turns, and breaks that Spotify wants | Know about lists | Built |
 | `app.library` | Playlists, albums, liked songs, search, artists, paging, starting a song | Decide what is playing | Built |
 | `app.shelf` | The lists as files, for the next start | Hold secrets | Built |
 
@@ -156,9 +156,11 @@ The Web API no longer has a list of new albums, and never lists Discover Weekly 
 `app/spotify/fresh.blood` finds them another way.
 
 - **New from your artists:** the last albums and singles of up to 24 artists, those played most and
-  those followed, as far as they are from the last 90 days. That takes about 50 requests, so it is
-  asked for at most every 12 hours, slowly, and saved with the lists. **Just released** is a search
-  with `tag:new`, which finds albums of the last two weeks by anyone.
+  those followed, as far as they are from the last 90 days. **Just released** is a search with
+  `tag:new`, which finds albums of the last two weeks by anyone.
+- Spotify counts requests and stops us for hours after too many. Asking for all artists at once did
+  that. So a round asks for 4 artists, there is one round an hour, and each artist has a turn every
+  three days. A test counts the requests of three days.
 - **Spotify's own playlists:** Spotify gives their name and cover to whoever knows the address, but
   not their songs. The last songs played, on any device, say which list they came from. A list that
   is not in the library is looked up once, and remembered in `lists/met.json`. A link pasted into
@@ -303,8 +305,19 @@ port. A random port reduces this but doesn't remove it.
 - Show the saved list at once, then ask Spotify. A playlist with the same `snapshot_id` is not asked
   for at all. Liked songs have none, so their length and the addresses on their first page are
   compared.
-- On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. Spotify
-  limits the total number of requests, so not asking twice matters.
+- Spotify counts requests and does not say how many are too many. Every request goes through
+  `app.session.call`, which holds the rules, so nobody can forget them:
+  - **Saved answers** (`app/spotify/answers.blood`): what we know is not asked again, not even after
+    a restart. An album lasts 30 days, an artist two, favourites and searches one, and what was
+    played last five minutes. During a break, an older answer is shown.
+  - **Turns** (Blood's `ratelimit`): 20 requests at once, and then one every two seconds. Long lists
+    and new music leave ten of them for the listener.
+  - **The test** `busy days stay far below what Spotify allows` plays whole days of random use
+    with the real state and library, and counts what they ask. Look there before adding a request.
+- The library is asked for again at a start only when ten minutes have passed.
+- On HTTP 429, wait up to 5 seconds, or stop asking until `Retry-After` is over and say so. A
+  used-up quota (`QUOTA_EXCEEDED`) stops only requests of the same kind, such as `artists`. Breaks
+  are saved in `breaks.json`, so that a restart does not ask too early.
 - An album never changes, so the songs of a saved one are fetched once.
 - Soloist keeps its own cache of the music, of at most 1 GB.
 - Covers are on disk too, see [Artwork](#artwork).
@@ -421,6 +434,8 @@ Looked at on 26 December 2026, in v0.0.23.
 | `image.resample` | Used for covers |
 | `ui.tokens.meets_aa` | Used to darken a cover's color |
 | `View.vp` | Used instead of `View.width`, which builds the whole window again on every resize |
+| `ratelimit` | Used to spread what we ask Spotify |
+| `cache` | No: it lives in memory, and our answers have to outlast a restart |
 | `fuzzy` | Next: search your own library while you type, without asking Spotify |
 | `objc` | Used for the media keys and the panel on the Mac, without any C |
 | `ui.kit` tooltips | Next: names for the buttons |

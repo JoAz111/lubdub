@@ -4,7 +4,7 @@ namespace core.state
 priv const HISTORY_MAX: u64 = 50
 /// How long the listener has to stop typing before we search. Spotify limits the number of
 /// requests, so not every letter is one.
-pub const TYPING_MS: u64 = 250
+pub const TYPING_MS: u64 = 350
 /// Spotify takes no longer ones.
 priv const QUERY_MAX: u64 = 250
 priv const KNOWN_MAX: u64 = 20
@@ -173,7 +173,7 @@ priv fn search(mut s: State) {
 }
 
 /// What the first page shows stays for so long, before it is asked for again.
-priv const HOME_FRESH_MS: u64 = 120_000
+priv const HOME_FRESH_MS: u64 = 300_000
 
 /// The favourites and what was played last. What we know shows at once, and is renewed when old.
 priv fn load_home(mut s: State) {

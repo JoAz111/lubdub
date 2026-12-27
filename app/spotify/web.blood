@@ -13,6 +13,8 @@ pub struct Request {
     pub token: str = ""
     /// JSON, or the fields of a form when there is no token.
     pub body: str = ""
+    /// Of the list that this is a part of, when we know it. Spotify does not get this.
+    pub version: str = ""
 }
 
 @derive(Eq)

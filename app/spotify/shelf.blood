@@ -6,8 +6,18 @@ namespace app.shelf
 @derive(std.Json, Eq)
 pub struct Songs { pub version: str, pub total: u64, pub tracks: Vec<core.music.Track> }
 
-/// What came out lately, as it was at `at_ms`.
-@derive(std.Json, Eq) pub struct News { pub at_ms: u64, pub fresh: core.music.Fresh }
+/// An artist, and when we last asked for their albums. 0 is never.
+@derive(std.Json, Eq) pub struct Asked { pub uri: str, pub at_ms: u64 }
+
+/// What came out lately. The albums by anyone and the choice of artists are as of `at_ms`.
+@derive(std.Json, Eq)
+pub struct News {
+    pub at_ms: u64
+    pub fresh: core.music.Fresh
+    /// When we last asked for anything of this. The first version did not save these two.
+    pub round_ms: Option<u64>
+    pub artists: Option<Vec<Asked>>
+}
 
 /// `.None` when the system did not say where files are kept.
 pub struct Shelf { priv at: Option<str> }
@@ -79,12 +89,36 @@ pub fn Shelf.keep_met(s: Shelf, all: Vec<core.music.Collection>)
     s.write("lists/met.json", std.json.encode(all))
 }
 
+/// The breaks that Spotify wants. They stay when the listener signs out.
+pub fn Shelf.breaks(s: Shelf) -> Vec<app.session.Break> needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return [] }
+    read<Vec<app.session.Break>>("$at/breaks.json") ?? []
+}
+
+pub fn Shelf.keep_breaks(s: Shelf, all: Vec<app.session.Break>)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write("breaks.json", std.json.encode(all))
+}
+
 pub fn Shelf.news(s: Shelf) -> Option<News> needs { std.sys.Fs } {
     read<News>("${s.at.clone()?}/lists/news.json")
 }
 
 pub fn Shelf.keep_news(s: Shelf, news: News) needs { std.sys.Fs, std.sys.Stdio } {
     s.write("lists/news.json", std.json.encode(news))
+}
+
+/// Where the answers of the Web API go. They leave with the lists.
+pub fn Shelf.answers(s: Shelf) -> Option<str> { .Some("${s.at.clone()?}/lists/answers") }
+
+/// When the saved library was last as Spotify has it.
+pub fn Shelf.looked_ms(s: Shelf) -> Option<u64> needs { std.sys.Fs } {
+    read<u64>("${s.at.clone()?}/lists/looked.json")
+}
+
+pub fn Shelf.keep_looked(s: Shelf, at_ms: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    s.write("lists/looked.json", std.json.encode(at_ms))
 }
 
 /// The address comes from outside, so it is no name for a file.

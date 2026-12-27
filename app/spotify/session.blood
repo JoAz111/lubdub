@@ -8,6 +8,21 @@ priv const EARLY_MS: u64 = 60_000
 /// A break up to this long we sit out. For a longer one the listener is told.
 priv const WAIT_MAX_S: u64 = 5
 priv const TRIES_MAX: u64 = 3
+/// No break is longer, whatever Spotify sends.
+priv const BREAK_MAX_S: u64 = 86_400
+
+/// At most this many requests at once, and then one every two seconds. Spotify minds many in a
+/// short time, and does not say how many.
+pub const AT_ONCE: u64 = 20
+priv const EVERY_NS: u64 = 2_000_000_000
+/// How many of them are kept for the listener, when something else could wait.
+pub const SPARE: u64 = 10
+/// Nobody waits longer than this for their turn.
+priv const TURN_MAX_NS: u64 = 15_000_000_000
+
+/// Spotify wants no requests of one kind before `until_ms`, or none at all when `kind` is empty.
+@derive(std.Json, Eq, Show)
+pub struct Break { pub kind: str, pub until_ms: u64 }
 
 /// Threads share one behind a lock. It is held while a token is renewed, so that the others wait
 /// for the new one: Spotify takes each refresh token only once.
@@ -16,10 +31,15 @@ pub struct Session {
     priv access: str = ""
     priv refresh: str = ""
     priv expires_ms: u64 = 0
-    /// Nothing is asked before this. Spotify wants a break.
-    priv rest_ms: u64 = 0
+    /// One at most for each kind of request, of which there are few.
+    priv breaks: Vec<Break> = []
+    /// Whether [[breaks]] has one that nobody saved yet.
+    priv has_new_break: bool = false
     /// What the Web API calls our player.
     pub player: str = ""
+    /// Where answers are saved.
+    pub answers: Option<str> = .None
+    priv turns: ratelimit.Limiter
     /// What the listener allowed. `.None` when Spotify did not say.
     priv scope: Option<str> = .None
 }
@@ -36,12 +56,74 @@ priv struct WireToken {
 /// The time of day. The time since the start stands still while the computer sleeps.
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
 
-pub fn Session.new() -> Session { Session {} }
+pub fn Session.new() -> Session {
+    let every = ratelimit.Config.every(EVERY_NS, AT_ONCE) ?? ratelimit.Config.per_second(1, AT_ONCE)
+    Session { turns: ratelimit.Limiter.new(every) }
+}
 
 pub fn Session.resume(mut s: Session, move refresh: str) { s.refresh = refresh }
 
-/// Forgets who was signed in. Their app stays, for the next time.
-pub fn Session.forget(mut s: Session) { s = Session { id: s.id.clone() } }
+/// Forgets who was signed in. Their app stays, for the next time, and so do its breaks.
+pub fn Session.forget(mut s: Session) {
+    s.access = ""
+    s.refresh = ""
+    s.expires_ms = 0
+    s.player = ""
+    s.scope = .None
+}
+
+/// Goes on with the breaks of the last time, or with none for another app.
+pub fn Session.set_breaks(mut s: Session, move all: Vec<Break>) {
+    s.breaks = all
+    s.has_new_break = false
+}
+
+/// The breaks to save, when there is a new one.
+pub fn Session.new_breaks(mut s: Session) -> Option<Vec<Break>> {
+    if !s.has_new_break { return .None }
+    s.has_new_break = false
+    .Some(s.breaks.clone())
+}
+
+priv fn Session.add_break(mut s: Session, kind: str, until_ms: u64) needs { std.sys.Clock } {
+    let now = now_ms()
+    let kept = [b.clone() for b in s.breaks if b.kind != kind && b.until_ms > now]
+    kept.push(Break { kind: kind.clone(), until_ms })
+    s.breaks = kept
+    s.has_new_break = true
+}
+
+/// Fails while Spotify wants a break from one of `kinds`.
+priv fn Session.mind_breaks(s: Session, kinds: Vec<str>)
+    needs { std.sys.Clock } fails { core.account.Trouble }
+{
+    let now = now_ms()
+    for b in s.breaks {
+        // A clock that was put back is no reason to wait for years.
+        let left = b.until_ms.saturating_sub(now)
+        if left == 0 || left > BREAK_MAX_S * 1_000 { continue }
+        if b.kind.is_empty() || kinds.contains(b.kind) {
+            fail .Busy { minutes: (left + 59_999) / 60_000 }
+        }
+    }
+}
+
+/// Whether `count` requests may go now and still leave some for the listener.
+pub fn Session.has_spare(s: Session, count: u64) -> bool needs { std.sys.Clock } {
+    s.turns.available_tokens(std.sys.Clock.wall().ns.to_u64()) >= count + SPARE
+}
+
+/// Waits until `count` requests may go.
+priv fn take_turn(session: Mutex<Session>, count: u64)
+    needs { std.sys.Clock } fails { core.account.Trouble }
+{
+    assert count <= AT_ONCE
+    let turn = session.with { mut s =>
+        s.turns.reserve_n(std.sys.Clock.wall().ns.to_u64(), count, TURN_MAX_NS)
+    }
+    let .Reserved(r) = turn else { fail .Busy { minutes: 1 } }
+    if r.wait_ns > 0 { std.sys.Clock.sleep(std.time.millis((r.wait_ns / 1_000_000 + 1).to_i64())) }
+}
 
 /// Asks for tokens. Says whether the new sign-in could be kept.
 priv fn Session.fetch(mut s: Session, about: str) -> bool
@@ -91,7 +173,7 @@ priv fn Session.token(mut s: Session, refused: str) -> str
     needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
 {
     let now = now_ms()
-    if now < s.rest_ms { fail .Busy { minutes: (s.rest_ms - now + 59_999) / 60_000 } }
+    s.mind_breaks([])?
     if !s.access.is_empty() && s.access != refused && now + EARLY_MS < s.expires_ms {
         return s.access.clone()
     }
@@ -132,14 +214,69 @@ priv fn trouble(a: app.Answer) -> core.account.Trouble {
     }
 }
 
-/// Sends `requests` in the listener's name. All have to succeed.
+/// The answers to `requests`, in the listener's name. What we know is not asked for again. While
+/// Spotify does not answer, older ones have to do.
 pub fn call(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str>
+    needs { app.Vault, app.Web, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { core.account.Trouble }
+{
+    let place = session.with { mut s => s.answers.clone() }
+    let .Some(folder) = place else { return send(session, requests)? }
+    let now = now_ms()
+    let out: Vec<Option<str>> = []
+    let old: Vec<Option<str>> = []
+    let open: Vec<app.Request> = []
+    for r in requests {
+        let have = app.answers.find(folder, r, now)
+        if have is .Some(h) && h.is_new(r, now) {
+            out.push(.Some(h.body.clone()))
+            continue
+        }
+        out.push(.None)
+        old.push(if have is .Some(h) { .Some(h.body.clone()) } else { .None })
+        open.push(r.clone())
+    }
+    let got: Vec<str> = []
+    if !open.is_empty() {
+        match try send(session, open.clone()) {
+            .Ok(all) => {
+                got = all
+                session.with { mut s =>
+                    // Whoever signed out meanwhile leaves nothing behind.
+                    if s.is_signed_in() {
+                        for i in 0..open.len() { app.answers.keep(folder, open[i], got[i], now) }
+                    }
+                }
+            }
+            .Err(why) => {
+                let can_wait = why is .Busy { .. } | .Offline
+                if !can_wait || old.any({ o => o.is_none() }) { fail why }
+                got = [o.clone() ?? "" for o in old]
+            }
+        }
+    }
+    let next: u64 = 0
+    let all: Vec<str> = []
+    for o in out {
+        if o is .Some(body) { all.push(body.clone()) } else {
+            all.push(got[next].clone())
+            next += 1
+        }
+    }
+    all
+}
+
+/// Sends `requests`. All have to succeed.
+priv fn send(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str>
     needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
 {
     let refused = ""
     let last = core.account.Trouble.Offline
+    let kinds = [app.answers.kind_of(r.url) for r in requests]
     for _ in 0..TRIES_MAX {
+        session.with({ mut s => try s.mind_breaks(kinds) })?
         let token = session.with({ mut s => try s.token(refused) })?
+        take_turn(session, requests.len())?
         for r in mut requests { r.token = token.clone() }
         let answers = app.Web.ask(requests)
         let bad: Option<u64> = .None
@@ -158,12 +295,13 @@ pub fn call(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str
                 last = .Expired
             }
             429 => {
-                // A used-up quota does not come back within seconds.
+                // A used-up quota does not come back within seconds. It is only that of one kind.
                 let used_up = core.catalog.reason(wrong.body) == "QUOTA_EXCEEDED"
-                let wait_s = std.num.max(wrong.wait_s, 1)
+                let wait_s = std.num.min(std.num.max(wrong.wait_s, 1), BREAK_MAX_S)
                 if used_up || wait_s > WAIT_MAX_S {
                     let until = now_ms() + wait_s * 1_000
-                    session.with { mut s => s.rest_ms = std.num.max(s.rest_ms, until) }
+                    let kind = if used_up { kinds[at].clone() } else { "" }
+                    session.with { mut s => s.add_break(kind, until) }
                     fail last
                 }
                 std.sys.Clock.sleep(std.time.seconds(wait_s.to_i64()))

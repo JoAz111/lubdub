@@ -1,4 +1,4 @@
-/// The listener's library: who is signed in, their lists, and starting a song in one. Three
+/// The listener's library: who is signed in, their lists, and starting a song in one. Four
 /// threads serve it, one for each [[Lane]], so that a press never waits for a long list.
 namespace app.library
 
@@ -21,11 +21,13 @@ pub enum Job {
     Keep { thing: core.music.Thing, on: bool }
 }
 
-@derive(Copy, Eq, Show) pub enum Lane { Account, Tracks, Presses }
+@derive(Copy, Eq, Show) pub enum Lane { Account, Tracks, Presses, Later }
 
 pub fn Job.lane(j: Job) -> Lane {
     match j {
-        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .Account
+        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
+        // It takes its time, and must not stand in the way.
+        .Fresh => .Later
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
     }
@@ -73,6 +75,7 @@ pub struct Desk {
     priv account: std.sync.Channel<Job>
     priv tracks: std.sync.Channel<Job>
     priv presses: std.sync.Channel<Job>
+    priv later: std.sync.Channel<Job>
     priv session: Mutex<app.session.Session>
     priv changes: Mutex<Changes>
 }
@@ -82,6 +85,7 @@ pub fn Desk.open() -> Desk {
         account: std.sync.Channel.new(JOBS_MAX),
         tracks: std.sync.Channel.new(JOBS_MAX),
         presses: std.sync.Channel.new(JOBS_MAX),
+        later: std.sync.Channel.new(JOBS_MAX),
         session: Mutex.new(app.session.Session.new()),
         changes: Mutex.new(Changes {}),
     }
@@ -96,6 +100,7 @@ pub fn Desk.try_tell(d: Desk, move job: Job) -> bool {
         .Account => d.account.try_send(job).is_ok()
         .Tracks => d.tracks.try_send(job).is_ok()
         .Presses => d.presses.try_send(job).is_ok()
+        .Later => d.later.try_send(job).is_ok()
     }
 }
 
@@ -103,13 +108,15 @@ pub fn Desk.shut(d: Desk) {
     d.account.close()
     d.tracks.close()
     d.presses.close()
+    d.later.close()
 }
 
 pub fn Desk.release(move d: Desk) {
-    let Desk { account, tracks, presses, session, changes } = move d
+    let Desk { account, tracks, presses, later, session, changes } = move d
     std.sync.Channel.release(move account)
     std.sync.Channel.release(move tracks)
     std.sync.Channel.release(move presses)
+    std.sync.Channel.release(move later)
     let _ = Mutex.into_inner(move session)
     let _ = Mutex.into_inner(move changes)
 }
@@ -119,6 +126,7 @@ priv fn Desk.next(d: Desk, lane: Lane) -> Job fails { std.sync.ChannelClosed } {
         .Account => d.account.recv()?
         .Tracks => d.tracks.recv()?
         .Presses => d.presses.recv()?
+        .Later => d.later.recv()?
     }
 }
 
@@ -128,7 +136,24 @@ pub fn Desk.is_wanted_elsewhere(d: Desk, lane: Lane) -> bool {
         .Account => d.account.len() > 0 || d.account.is_closed()
         .Tracks => d.tracks.len() > 0 || d.tracks.is_closed()
         .Presses => d.presses.len() > 0 || d.presses.is_closed()
+        .Later => d.later.len() > 0 || d.later.is_closed()
     }
+}
+
+/// Short, so that the window closes at once.
+priv const NAP_MS: i64 = 100
+/// Five minutes of naps. Meanwhile someone else asks a lot.
+priv const NAPS_MAX: u64 = 3_000
+
+/// Waits until `count` requests may go without taking them from the listener. Says whether they
+/// may: not when `lane` is wanted for something else.
+pub fn Desk.waits_for_spare(d: Desk, lane: Lane, count: u64) -> bool needs { std.sys.Clock } {
+    for _ in 0..NAPS_MAX {
+        if d.is_wanted_elsewhere(lane) { return false }
+        if d.session.with({ mut s => s.has_spare(count) }) { return true }
+        std.sys.Clock.sleep(std.time.millis(NAP_MS))
+    }
+    false
 }
 
 priv bundle Tools = {
@@ -164,6 +189,16 @@ pub fn run(folders: Option<app.platform.Folders>, d: Desk, lane: Lane) needs { T
 priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
     needs { Tools } fails { core.account.Trouble }
 {
+    let done = try do_job(d, shelf, job)
+    // Whoever starts Lubdub again must not ask too early.
+    let breaks = d.session.with { mut s => s.new_breaks() }
+    if breaks is .Some(all) { shelf.keep_breaks(all) }
+    done?
+}
+
+priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
+    needs { Tools } fails { core.account.Trouble }
+{
     match move job {
         .FindAccount => find_account(d, shelf)
         .SignIn { id } => sign_in(d, shelf, id)?
@@ -176,11 +211,13 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             if !gone { fail .NotForgotten }
         }
         .Library => {
+            if show_saved(d, shelf) { return }
             let artists = load_library(d, shelf)?
             // For the hearts. Costs one request when nothing changed.
             load_tracks(d, shelf, .None, liked(), true)?
             // Last, since the rest works without them.
             if artists is .Some(why) { fail why }
+            shelf.keep_looked(wall_ms())
         }
         // Nobody waits for it, and it is asked for again.
         .Fresh => load_fresh(d, shelf) catch { why =>
@@ -211,7 +248,11 @@ priv fn find_account(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
     }
     let kept = app.Vault.load()
     let known = kept.is_some()
+    let breaks = shelf.breaks()
+    let answers = shelf.answers()
     d.session.with { mut s =>
+        s.set_breaks(breaks.clone())
+        s.answers = answers.clone()
         s.id = .Some(id)
         s.resume(kept ?? "")
     }
@@ -225,10 +266,15 @@ priv fn sign_in(d: Desk, shelf: app.shelf.Shelf, move id: Option<core.account.Cl
         shelf.keep_client_id(new)
         // Another app has nothing of the last sign-in.
         d.session.with { mut s =>
-            if s.id != .Some(new.clone()) { s.forget() }
+            if s.id != .Some(new.clone()) {
+                s.forget()
+                s.set_breaks([])
+            }
             s.id = .Some(new.clone())
         }
     }
+    // They may allow more than the last time, so the library is asked for again.
+    shelf.keep_looked(0)
     let kept = try { browse(d)? } catch { why => {
         post(.Account(before(d)))
         fail why
@@ -289,6 +335,25 @@ priv struct Last {
     complete: Vec<core.music.Kind> = []
     /// How many changes there were by then.
     count: u64 = 0
+}
+
+/// Whoever starts Lubdub again a moment later finds the library as it was. What they changed in it
+/// here is saved, and changes from elsewhere come with the next start.
+priv const LIBRARY_FRESH_MS: u64 = 10 * 60_000
+
+/// Shows the saved library when it is new enough. Says whether that was all there is to do.
+priv fn show_saved(d: Desk, shelf: app.shelf.Shelf) -> bool needs { Tools } {
+    let .Some(at_ms) = shelf.looked_ms() else { return false }
+    if is_due(wall_ms(), at_ms, LIBRARY_FRESH_MS) { return false }
+    d.changes.with { mut _all =>
+        let items = shelf.library()
+        let .Some(likes) = shelf.tracks(core.music.LIKED) else { return false }
+        if items.is_empty() { return false }
+        let whole = complete(items, !artists_in(items).is_empty())
+        post(.Library { items, complete: whole })
+        show_likes(liked(), likes.tracks, likes.total)
+        true
+    }
 }
 
 /// The saved lists at once, and then what Spotify has now. Gives back why the artists did not
@@ -420,12 +485,13 @@ priv fn about(json: str) -> core.music.Collection fails { core.account.Trouble }
     core.catalog.one(json) ?? fail .Garbled
 }
 
-/// The kinds of albums, and how many of each we show. Spotify counts every ten as a request.
-priv const GROUPS: [(str, u64); 4] = [
-    ("album", 50), ("single", 30), ("compilation", 10), ("appears_on", 10),
-]
+/// The kinds of albums that come first, and how many of each we show. Spotify counts every ten as a
+/// request.
+priv const GROUPS: [(str, u64); 2] = [("album", 50), ("single", 30)]
+/// Those that can wait, of which ten will do.
+priv const LATE_GROUPS: [str; 2] = ["compilation", "appears_on"]
 
-/// The artist, their songs and the newest albums of each kind at once, and then the other albums.
+/// The artist, their songs and their newest albums at once, and then the other albums.
 /// Spotify no longer says what an artist is best known for, so a search has to do.
 priv fn load_artist(d: Desk, visit: u64, artist: core.music.Collection)
     needs { Tools } fails { core.account.Trouble }
@@ -455,7 +521,8 @@ priv fn load_artist(d: Desk, visit: u64, artist: core.music.Collection)
         all.albums.append_move(page.items)
     }
     post(.Found { visit, found: all.clone() })
-    if rest.is_empty() || d.is_wanted_elsewhere(.Tracks) { return }
+    for group in LATE_GROUPS { rest.push(albums_path(id, group, 0)) }
+    if !d.waits_for_spare(.Tracks, rest.len()) { return }
     for json in get_all(d, rest)? { all.albums.append_move(move albums(json)?.items) }
     post(.Found { visit, found: all })
 }
@@ -573,7 +640,11 @@ priv fn start_of(d: Desk, shelf: app.shelf.Shelf, visit: Option<u64>, list: core
             if visit is .Some(v) { post(.About { visit: v, list: whole }) }
         }
         let (_, path) = address(list)
-        return (list.clone(), tracks_page(list, get(d, "$path&offset=0")?)?)
+        let ask = app.Request {
+            url: "${app.session.API}$path&offset=0", version: list.version.clone(),
+        }
+        let got = app.session.call(d.session, [ask])?
+        return (list.clone(), tracks_page(list, got[0])?)
     }
     // An album brings its songs along.
     let json = get(d, "/albums/${id_of(list.uri)}")?
@@ -666,11 +737,13 @@ priv fn bring(
     let at = if first.sent == 0 { total } else { size }
     // Ends: each round moves on by at least one page.
     while at < total {
-        if d.is_wanted_elsewhere(lane) { return }
+        if !d.waits_for_spare(lane, PAGES_AT_ONCE) { return }
         let asks: Vec<app.Request> = []
         for _ in 0..PAGES_AT_ONCE {
             if at >= total { break }
-            asks.push(app.Request { url: "${app.session.API}$path&offset=$at" })
+            asks.push(app.Request {
+                url: "${app.session.API}$path&offset=$at", version: list.version.clone(),
+            })
             at += size
         }
         let part: Vec<core.music.Track> = []

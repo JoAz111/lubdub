@@ -1,0 +1,104 @@
+/// What Spotify answered, on disk, so that nobody asks twice for what we know. Spotify counts every
+/// request, and stops us for hours after too many.
+namespace app.answers
+
+@derive(std.Json, Eq)
+pub struct Saved { url: str, version: str, at_ms: u64, body: str }
+
+/// Each address may go to a few places, by its hash, and takes over the oldest of them. So there
+/// are never more files than all places, and nobody has to clean up.
+priv const GROUPS: u64 = 1_024
+priv const PLACES: u64 = 4
+priv const FILE_MAX: u64 = 4 * 1024 * 1024
+priv const MINUTE_MS: u64 = 60_000
+priv const HOUR_MS: u64 = 60 * MINUTE_MS
+priv const DAY_MS: u64 = 24 * HOUR_MS
+/// While Spotify does not answer, one this old is better than none.
+priv const OLD_MS: u64 = 30 * DAY_MS
+
+/// The requests that are of one kind, such as `me/top/artists` or `artists/albums`: the address
+/// without what differs from one artist or list to the next.
+pub fn kind_of(url: str) -> str {
+    let parts = url.replace(app.session.API, "").split("?")[0].split("/")
+    // The first part is empty, since a path starts with a slash.
+    if parts.len() < 2 { return "" }
+    if parts[1] == "me" { return std.text.join(parts.slice(1, parts.len()), "/") }
+    if parts.len() > 3 { "${parts[1]}/${parts[3]}" } else { parts[1].clone() }
+}
+
+/// How long an answer counts as new. 0 for what may change with every press, and which the listener
+/// would miss at once.
+pub fn lasts_ms(r: app.Request) -> u64 {
+    if !(r.method is .Get) { return 0 }
+    match kind_of(r.url) {
+        // An album stays as it came out.
+        "albums" | "albums/tracks" => 30 * DAY_MS
+        "artists" | "artists/albums" => 2 * DAY_MS
+        // Spotify counts the favourites once a day.
+        "me/top/artists" | "me/top/tracks" | "search" | "playlists" => DAY_MS
+        // The same version is the same list. Of some lists, we do not know the version.
+        "playlists/items" => if r.version.is_empty() { HOUR_MS } else { 30 * DAY_MS }
+        "me/player/recently-played" => 5 * MINUTE_MS
+        _ => 0
+    }
+}
+
+priv fn file_of(folder: str, r: app.Request, place: u64) -> str {
+    let sum = std.crypto.sha256("${r.url} ${r.version}")
+    "$folder/${(sum[0].to_u64() * 256 + sum[1].to_u64()) % GROUPS}-$place.json"
+}
+
+priv fn read(path: str) -> Option<Saved> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read_regular_bounded(path, FILE_MAX)).ok()?
+    (try std.json.decode_bytes<Saved>(bytes)).ok()
+}
+
+priv fn Saved.is_for(have: Saved, r: app.Request) -> bool {
+    have.url == r.url && have.version == r.version
+}
+
+/// The saved answer to `r`, unless it is too old for anything.
+pub fn find(folder: str, r: app.Request, now_ms: u64) -> Option<Saved> needs { std.sys.Fs } {
+    if lasts_ms(r) == 0 { return .None }
+    for place in 0..PLACES {
+        let .Some(have) = read(file_of(folder, r, place)) else { continue }
+        // One from the future is from before the clock was put back.
+        let is_known = have.at_ms <= now_ms && now_ms - have.at_ms < OLD_MS
+        if is_known && have.is_for(r) { return .Some(have) }
+    }
+    .None
+}
+
+pub fn Saved.is_new(have: Saved, r: app.Request, now_ms: u64) -> bool {
+    now_ms.saturating_sub(have.at_ms) < lasts_ms(r)
+}
+
+/// Saves the answer to `r`, when it lasts. A file that cannot be written means only that we ask
+/// again.
+pub fn keep(folder: str, r: app.Request, body: str, now_ms: u64)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    // One that was cut off would be wrong for days.
+    if lasts_ms(r) == 0 || !body.trim().ends_with("}") { return }
+    let (best, oldest): (u64, u64) = (0, std.u64.MAX)
+    for place in 0..PLACES {
+        let there = read(file_of(folder, r, place))
+        if there is .Some(t) && t.is_for(r) {
+            best = place
+            break
+        }
+        // An empty place comes before any other.
+        let age = if there is .Some(t) { t.at_ms } else { 0 }
+        if age < oldest {
+            best = place
+            oldest = age
+        }
+    }
+    let have = Saved {
+        url: r.url.clone(), version: r.version.clone(), at_ms: now_ms, body: body.clone(),
+    }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(file_of(folder, r, best), std.json.encode(have))?
+    } catch { e => std.sys.Stdio.eprintln("lubdub: $e") }
+}

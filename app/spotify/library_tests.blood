@@ -16,9 +16,15 @@ priv struct Pretended {
     /// The next answers have this status, so many times.
     bad: u64 = 0
     bad_left: u64 = 0
+    /// Requests that start like this have used up their quota.
+    spent: Option<str> = .None
+    /// How many artists the listener plays most.
+    idols: u64 = 1
     /// Whether the last songs came from a list that is not in the library.
     elsewhere: bool = false
     asked: Vec<str> = []
+    /// When each request came.
+    at_ms: Vec<u64> = []
     heard: Vec<core.state.News> = []
     kept: str = ""
 }
@@ -79,6 +85,10 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
         return app.Answer { status: p.bad, wait_s: 1 }
     }
     if r.token != "t${p.valid}" { return app.Answer { status: 401 } }
+    if p.spent is .Some(start) && path.starts_with(start) {
+        let body = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#
+        return app.Answer { status: 429, wait_s: 25_320, body }
+    }
     if p.broken is .Some(start) && path.starts_with(start) { return app.Answer { status: 500 } }
     let parts = path.split("offset=")
     let from = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
@@ -92,7 +102,8 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
         }
         else if path.starts_with("/me/top/tracks") { songs(0, 3) }
         else if path.starts_with("/me/top/artists") {
-            r#"{"total":1,"items":[{"uri":"spotify:artist:a","name":"Ada"}]}"#
+            let all = ["{\"uri\":\"spotify:artist:a$i\",\"name\":\"Ada $i\"}" for i in 0..p.idols]
+            "{\"total\":${p.idols},\"items\":[${std.text.join(all, ",")}]}"
         }
         else if path.starts_with("/me/albums") {
             r#"{"total":1,"items":[{"album":{"uri":"spotify:album:b","name":"B"}}]}"#
@@ -116,8 +127,10 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     app.Answer { status: 200, body }
 }
 
-priv layer app.Web.Fake(all: Shared<Mutex<Pretended>>): app.Web {
+priv layer app.Web.Fake(all: Shared<Mutex<Pretended>>): app.Web needs { std.sys.Clock } {
     fn ask(requests: Vec<app.Request>) -> Vec<app.Answer> {
+        let now = wall_ms()
+        all.with_mutex { mut p => for _ in requests { p.at_ms.push(now) } }
         all.with_mutex { mut p => [p.answer(r) for r in requests] }
     }
 }
@@ -177,6 +190,8 @@ priv bundle Alone = {
 }
 
 priv fn stage(songs: u64) -> Stage needs { Alone } {
+    // Nobody lives in 1970, where a pretended clock begins.
+    std.sys.Clock.sleep(std.time.seconds(20_000 * 86_400))
     let shelf = app.shelf.Shelf.new(.Some(app.platform.Folders { data: "/data", cache: "/cache" }))
     if core.account.ClientId.read(ID) is .Some(id) { shelf.keep_client_id(id) }
     Stage {
@@ -197,6 +212,9 @@ priv fn Stage.does(g: Stage, move jobs: Vec<Job>) -> Vec<core.state.News>
 }
 
 priv fn Stage.set(g: Stage, change: |mut Pretended| -> ()) { g.all.with_mutex(change) }
+
+/// Long enough for the library to be asked for again.
+priv fn later() needs { Alone } { std.sys.Clock.sleep(std.time.seconds(11 * 60)) }
 
 /// The requests since the last look.
 priv fn Stage.asked(g: Stage) -> Vec<str> {
@@ -264,6 +282,7 @@ test "a refused token is renewed, a short break is sat out, and other errors are
         }
         // The lists, and the hearts.
         assert g.does([.Library]).len() == 2
+        later()
         g.set { mut p =>
             p.bad = 500
             p.bad_left = 1
@@ -348,9 +367,10 @@ test "a search finds songs, and an artist only their own" {
         assert news[1] is .Found { visit: 4, found } && found.tracks.len() == 2
         assert g.asked().any({ a => a.contains("q=a%20%26%20b") })
         assert news[2] is .About { list, .. } && list.art == "face"
-        // The first of each kind at once, and then the others: 2 more albums, 2 more singles.
+        // The first of both kinds at once, and then the others: 2 more albums, 2 more singles, and
+        // the first of the late kinds.
         assert news[3] is .Found { visit: 5, found } && found.tracks.len() == 1
-        assert news[3] is .Found { found, .. } && found.albums.len() == 4
+        assert news[3] is .Found { found, .. } && found.albums.len() == 2
         assert news[4] is .Found { found, .. } && found.albums.len() == 8
     }
 }
@@ -389,6 +409,7 @@ test "without the followed artists, the playlists and the hearts still come" {
             p.version = "v2"
             p.broken = .Some("/me/following")
         }
+        later()
         let news = g.does([.Library])
         assert news.any({ n => n is .Likes { .. } })
         assert news[news.len() - 1] is .Trouble(.Refused { status: 500 })
@@ -465,6 +486,10 @@ test "a like from the player does not fetch all liked songs again" {
         let _ = g.does([.Keep { thing: .Song(t), on: true }])
         g.set { mut p => p.songs = 121 }
         let _ = g.asked()
+        // Started again at once, everything is as it was, with the new heart.
+        assert g.does([.Library])[1] is .Likes { uris } && uris.len() == 121
+        assert g.asked().is_empty()
+        later()
         let _ = g.does([.Library])
         assert [a.clone() for a in g.asked() if a.starts_with("/me/tracks")].len() == 1
     }
@@ -492,6 +517,7 @@ test "the first page shows what was played, or says that it may not" {
             p.bad = 401
             p.bad_left = 1
         }
+        later()
         let _ = g.does([.Library])
         let got = g.does([home])
         assert got.len() == 1
@@ -548,7 +574,7 @@ test "a pasted list gets its name first, and then its songs" {
     }
 }
 
-test "news are asked for twice a day at most, and wait for nobody" {
+test "news are asked for once a day, and wait for nobody" {
     provide { Alone } {
         let g = stage(1)
         defer g.end()
@@ -561,7 +587,7 @@ test "news are asked for twice a day at most, and wait for nobody" {
         assert g.asked().len() < 60
         assert g.does([.Fresh]) == [core.state.News.Fresh(fresh.clone())]
         assert g.asked().is_empty()
-        std.sys.Clock.sleep(std.time.seconds(13 * 3_600))
+        std.sys.Clock.sleep(std.time.seconds(25 * 3_600))
         // Without Spotify, what we have still shows, and nobody is told.
         g.set { mut p => p.broken = .Some("/") }
         assert g.does([.Fresh]) == [core.state.News.Fresh(fresh.clone())]
@@ -586,4 +612,228 @@ test "only what came out lately is new, the newest first and each once" {
     let got = newest(all, since)
     assert [c.title.clone() for c in got] == ["B", "A", "Edge"]
     assert got[1].released == "2026-12-02"
+}
+
+test "asking for news stays far below what Spotify allows" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        g.set { mut p => p.idols = 30 }
+        let _ = g.does([.FindAccount, .Library])
+        let _ = g.asked()
+        let days: Vec<u64> = []
+        let artists: Vec<str> = []
+        for _ in 0..3u64 {
+            let count: u64 = 0
+            for _ in 0..24u64 {
+                // Often opened, and even started again, it is still one round in an hour.
+                let _ = g.does([.Fresh, .Fresh, .FindAccount, .Fresh])
+                let asked = g.asked()
+                assert asked.len() <= 12
+                count += asked.len()
+                for a in asked { if a.contains("groups=album") { artists.push(a.clone()) } }
+                std.sys.Clock.sleep(std.time.seconds(3_600))
+            }
+            days.push(count)
+        }
+        // Everyone had their turn, and only once.
+        assert artists.len() == ASKED_MAX
+        for i in 1..artists.len() { assert !artists.slice(0, i).contains(artists[i]) }
+        assert days[0] <= 60 && days[1] <= 5 && days[2] <= 5
+    }
+}
+
+test "a used-up quota stops only its own requests, also after a restart" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        g.set { mut p => p.spent = .Some("/artists/") }
+        let artist = core.music.Collection { uri: "spotify:artist:a", title: "Ada" }
+        let page = Job.Artist { visit: 1, artist }
+        let busy = core.state.News.Trouble(.Busy { minutes: 422 })
+        assert g.does([.FindAccount, page.clone()]).contains(busy)
+        let _ = g.asked()
+        // Not asked again, and the first page still comes.
+        assert g.does([page.clone()]) == [busy.clone()]
+        assert g.asked().is_empty()
+        assert g.does([.Home { visit: 2, range: .Month }])[0] is .Found { .. }
+        // A new Lubdub with the same files knows it too, and so does whoever signs in again.
+        let next = Desk.open()
+        defer next.release()
+        let _ = does(g.all, next, g.shelf, [.FindAccount])
+        let _ = g.asked()
+        assert does(g.all, next, g.shelf, [page.clone()]) == [busy.clone()]
+        assert g.asked().is_empty()
+        // Over.
+        g.set { mut p => p.spent = .None }
+        std.sys.Clock.sleep(std.time.seconds(25_321))
+        assert !g.does([page]).any({ n => n is .Trouble(_) })
+    }
+}
+
+// Whole days with Lubdub follow, against the same Spotify, which counts every request. What runs
+// here is the app itself, without its window: the state decides, and the library asks.
+
+/// The state and the library, as they are between a start and the next one.
+priv struct Sitting { s: core.state.State, desk: Desk }
+
+/// What `app.outside` would tell the library.
+priv fn job_of(effect: core.state.Effect) -> Option<Job> {
+    match effect {
+        .FindAccount => .Some(.FindAccount)
+        .LoadLibrary => .Some(.Library)
+        .LoadFresh => .Some(.Fresh)
+        .LoadTracks { visit, list, keep } => .Some(.Tracks { visit, list: list.clone(), keep })
+        .LoadHome { visit, range } => .Some(.Home { visit, range })
+        .LoadArtist { visit, artist } => .Some(.Artist { visit, artist: artist.clone() })
+        .Search { visit, text } => .Some(.Search { visit, text: text.clone() })
+        .PlayIn { context, track } => {
+            .Some(.PlayIn { context: context.clone(), track: track.clone() })
+        }
+        .PlayThese { uris } => .Some(.PlayThese { uris: uris.clone() })
+        .Keep { thing, on } => .Some(.Keep { thing: thing.clone(), on })
+        // The rest never reaches Spotify's servers.
+        _ => .None
+    }
+}
+
+/// Passes on what the state asks for and what comes back, until both are quiet.
+priv fn Sitting.settle(mut now: Sitting, g: Stage) needs { Alone } {
+    for _ in 0..20u64 {
+        let jobs: Vec<Job> = []
+        for e in std.mem.take(mut now.s.outbox) {
+            if job_of(e) is .Some(job) { jobs.push(job) }
+        }
+        if jobs.is_empty() { return }
+        for n in does(g.all, now.desk, g.shelf, jobs) {
+            core.state.receive(mut now.s, n.clone())
+        }
+    }
+}
+
+priv fn sit_down(g: Stage) -> Sitting needs { Alone } {
+    let now = Sitting { s: core.state.State { now_ms: 1 }, desk: Desk.open() }
+    now.s.outbox = [core.state.Effect.FindAccount]
+    now.settle(g)
+    now.s.sound = .Ready
+    now
+}
+
+priv fn get_up(move now: Sitting) {
+    let Sitting { desk, .. } = move now
+    desk.release()
+}
+
+/// Time passes for the listener.
+priv fn Sitting.wait(mut now: Sitting, g: Stage, ms: u64) needs { Alone } {
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    now.s.now_ms += ms
+    core.state.update(mut now.s, .Tick)
+    now.settle(g)
+}
+
+/// The most requests within half a minute.
+priv fn rush(at_ms: Vec<u64>) -> u64 {
+    let (first, most): (u64, u64) = (0, 0)
+    for i in 0..at_ms.len() {
+        // Ends: at `i` at the latest.
+        while at_ms[i] - at_ms[first] >= 30_000 { first += 1 }
+        most = std.num.max(most, i + 1 - first)
+    }
+    most
+}
+
+/// Something that a listener does. They come back to what they like, so small numbers are likely.
+priv fn act(mut now: Sitting, g: Stage, mut t: std.Tape) needs { Alone } {
+    let n = t.pick(1 + t.pick(40))
+    let msg: core.state.Msg = match t.pick(10) {
+        0 | 1 => .ShowHome
+        2 | 3 => .Open { uri: "spotify:artist:a$n" }
+        4 => .Open { uri: "spotify:album:b" }
+        5 => .Open { uri: "spotify:playlist:x" }
+        6 | 7 => .SearchText { text: "song $n" }
+        8 => .Back
+        _ => .PlayRow { at: 0 }
+    }
+    // Only what a page leads to can be opened. A pasted link leads anywhere.
+    if msg is .Open { uri } && uri.starts_with("spotify:artist") {
+        core.state.update(mut now.s, .SearchText { text: uri.clone() })
+    } else { core.state.update(mut now.s, msg) }
+    now.settle(g)
+}
+
+test "busy days stay far below what Spotify allows" {
+    verify.property(seed: 11, trials: 2) { mut t =>
+        provide { Alone } {
+            let g = stage(400)
+            defer g.end()
+            g.set { mut p => p.idols = 30 }
+            let good = true
+            for _ in 0..4u64 {
+                let now = sit_down(g)
+                let _ = g.asked()
+                // Six hours, with something to do every one or two minutes.
+                for _ in 0..240u64 {
+                    act(mut now, g, mut t)
+                    now.wait(g, 400 + t.pick(180_000))
+                }
+                // Started again and again, as when something seems broken.
+                for _ in 0..5u64 {
+                    get_up(std.mem.replace(mut now, sit_down(g)))
+                }
+                get_up(move now)
+                // Counted: 300 on the first day, and about 100 later. Without the saved answers,
+                // 513.
+                if g.asked().len() > DAY_MOST { good = false }
+                std.sys.Clock.sleep(std.time.seconds(15 * 3_600))
+            }
+            let most: u64 = 0
+            g.set { mut p => most = rush(p.at_ms) }
+            good && most <= AT_MOST
+        }
+    }
+}
+
+priv const DAY_MOST: u64 = 330
+
+/// In half a minute: all turns at once, and those that come back meanwhile.
+priv const AT_MOST: u64 = 35
+
+test "whoever clicks as fast as they can is slowed down, and gets everything" {
+    provide { Alone } {
+        let g = stage(400)
+        defer g.end()
+        let now = sit_down(g)
+        for n in 0..60u64 {
+            core.state.update(mut now.s, .SearchText { text: "spotify:artist:a$n" })
+            now.settle(g)
+            assert now.s.trouble.is_none() && now.s.load is .Ready
+        }
+        let most: u64 = 0
+        g.set { mut p => most = rush(p.at_ms) }
+        assert most <= AT_MOST
+        // All of it once more, and from what we know.
+        let _ = g.asked()
+        for n in 0..60u64 {
+            core.state.update(mut now.s, .SearchText { text: "spotify:artist:a$n" })
+            now.settle(g)
+        }
+        assert g.asked().is_empty()
+        get_up(move now)
+    }
+}
+
+test "while Spotify wants a break, what was seen before still opens" {
+    provide { Alone } {
+        let g = stage(20)
+        defer g.end()
+        get_up(sit_down(g))
+        // The next day, and nothing works.
+        std.sys.Clock.sleep(std.time.seconds(3 * 86_400))
+        g.set { mut p => p.spent = .Some("/") }
+        let now = sit_down(g)
+        assert now.s.library.len() > 1 && now.s.tracks.len() > 0
+        assert now.s.load is .Ready
+        get_up(move now)
+    }
 }

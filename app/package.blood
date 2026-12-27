@@ -37,6 +37,8 @@ Package {
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
+        // Spreads what we ask Spotify.
+        Dep { name: "ratelimit", source: .Blood, caps: [] }
         Dep { name: "objc", source: .Blood, allow_ffi: true }
         // Only for the WebSocket to Soloist, which never leaves this computer.
         Dep {
@@ -45,4 +47,5 @@ Package {
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
