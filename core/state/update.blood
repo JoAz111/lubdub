@@ -107,6 +107,7 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     if account is .SignedIn {
         if before is .SignedIn { return }
         send(mut s, .LoadLibrary)
+        ask_fresh(mut s)
         if s.page is .Home {
             s.visit += 1
             load(mut s)
@@ -121,6 +122,8 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.pledges = []
     s.query = ""
     s.known = []
+    s.fresh = core.music.Fresh {}
+    s.fresh_by_ms = 0
     s.run = Run {}
     turn_to(mut s, .Home)
     s.history = []

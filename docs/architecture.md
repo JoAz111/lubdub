@@ -150,6 +150,20 @@ things follow from that:
 
 It works only while Lubdub runs, and stops as soon as an album, a playlist or an artist plays.
 
+## New music, and Spotify's own playlists
+
+The Web API no longer has a list of new albums, and never lists Discover Weekly or the like. So
+`app/spotify/fresh.blood` finds them another way.
+
+- **New from your artists:** the last albums and singles of up to 24 artists, those played most and
+  those followed, as far as they are from the last 90 days. That takes about 50 requests, so it is
+  asked for at most every 12 hours, slowly, and saved with the lists. **Just released** is a search
+  with `tag:new`, which finds albums of the last two weeks by anyone.
+- **Spotify's own playlists:** Spotify gives their name and cover to whoever knows the address, but
+  not their songs. The last songs played, on any device, say which list they came from. A list that
+  is not in the library is looked up once, and remembered in `lists/met.json`. A link pasted into
+  the search opens its list too. Soloist can play them all.
+
 ## Settings
 
 There are few on purpose (`core/settings.blood`), in one file beside the lists. `app.link` reads it

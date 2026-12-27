@@ -37,6 +37,12 @@ priv fn named(links: Vec<core.music.Link>, uri: str) -> Option<core.music.Collec
     .None
 }
 
+/// Whoever is at `uri`, when one of `all` is by them.
+priv fn maker(all: Vec<core.music.Collection>, uri: str) -> Option<core.music.Collection> {
+    for c in all { if named(c.by, uri) is .Some(a) { return .Some(a) } }
+    .None
+}
+
 /// Whatever is at `uri`, wherever the window shows it.
 priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
     // Names without an address lead nowhere.
@@ -45,9 +51,13 @@ priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
     if find_in(s.albums, uri) is .Some(c) { return .Some(c) }
     if find_in(s.artists, uri) is .Some(c) { return .Some(c) }
     if find_in(s.playlists, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.fresh.yours, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.fresh.all, uri) is .Some(c) { return .Some(c) }
     if s.player.track is .Some(t) && behind(t, uri) is .Some(c) { return .Some(c) }
     if s.page is .List { list } && named(list.by, uri) is .Some(c) { return .Some(c) }
-    for c in s.albums { if named(c.by, uri) is .Some(a) { return .Some(a) } }
+    if maker(s.albums, uri) is .Some(a) { return .Some(a) }
+    if maker(s.fresh.yours, uri) is .Some(a) { return .Some(a) }
+    if maker(s.fresh.all, uri) is .Some(a) { return .Some(a) }
     for t in s.tracks { if behind(t, uri) is .Some(c) { return .Some(c) } }
     for t in s.upcoming { if behind(t, uri) is .Some(c) { return .Some(c) } }
     .None
@@ -81,6 +91,7 @@ priv fn turn_to(mut s: State, move page: Page) {
 priv fn load(mut s: State) {
     s.asks_id = false
     s.trouble = .None
+    if s.page is .Home | .Search { ask_fresh(mut s) }
     match s.page.clone() {
         .Home => load_home(mut s)
         .Search => search(mut s)
@@ -122,7 +133,23 @@ priv fn show_search(mut s: State) {
     load(mut s)
 }
 
+/// How often to ask for what came out lately. Whoever answers asks Spotify much less often.
+priv const FRESH_MS: u64 = 1_800_000
+
+priv fn ask_fresh(mut s: State) {
+    if !(s.account is .SignedIn) || s.now_ms < s.fresh_by_ms { return }
+    s.fresh_by_ms = s.now_ms.saturating_add(FRESH_MS)
+    send(mut s, .LoadFresh)
+}
+
 priv fn set_query(mut s: State, move text: str) {
+    // A link is no search. It opens what it leads to, whose name comes with the songs.
+    let link: Option<str> = if s.account is .SignedIn { core.music.pasted(text) } else { .None }
+    if link is .Some(uri) {
+        s.query = ""
+        s.asks_id = false
+        return open(mut s, find(s, uri) ?? core.music.Collection { uri })
+    }
     s.query = text
     s.asks_id = false
     if !(s.page is .Search) { turn_to(mut s, .Search) }

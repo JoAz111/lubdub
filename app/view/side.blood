@@ -19,7 +19,12 @@ priv fn sidebar(
             "lights",
             ui.Box { w: .Fill, h: .Fixed(app.look.HEAD_H), align: .Center, justify: .End, pad },
         ) { mut v =>
-            if wide && !s.history.is_empty() { back_button(mut v) }
+            if wide {
+                if !s.history.is_empty() { back_button(mut v) }
+                let rgb = if s.page is .Settings { app.look.INK } else { app.look.MUTED }
+                symbol(mut v, "settings", "gearshape.fill", "Settings", 32.0, 14.0, rgb,
+                    .ShowSettings)
+            }
         }
         if !wide && !s.history.is_empty() {
             v.row("return", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
@@ -28,6 +33,11 @@ priv fn sidebar(
         }
         nav_item(mut v, "home", "house.fill", "Home", wide, s.page is .Home, .ShowHome)
         nav_item(mut v, "search", "magnifyingglass", "Search", wide, s.page is .Search, .Find)
+        // A slim one has no room for it above.
+        if !wide {
+            nav_item(mut v, "settings", "gearshape.fill", "Settings", wide, s.page is .Settings,
+                .ShowSettings)
+        }
         v.scroll(
             "lists",
             ui.Box { h: .Fill, pad: ui.Insets.xy(app.look.APART, app.look.APART) },
@@ -37,12 +47,6 @@ priv fn sidebar(
             for i in first..end { side_item(s, s.library[i], i, width, mut v, mut places) }
             rows_gap(mut v, "below", s.library.len() - end)
         }
-        let rule = v.style(ui.Style { bg: .Some(app.look.color(app.look.LINE)) })
-        v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
-        v.spacer("before", .Fill, .Fixed(app.look.NEAR))
-        nav_item(mut v, "settings", "gearshape.fill", "Settings", wide, s.page is .Settings,
-            .ShowSettings)
-        v.spacer("foot", .Fill, .Fixed(app.look.NEAR))
     }
 }
 

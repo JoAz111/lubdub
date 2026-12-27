@@ -10,6 +10,7 @@ pub enum Job {
     StopSignIn
     SignOut
     Library
+    Fresh
     Tracks { visit: u64, list: core.music.Collection, keep: bool }
     Home { visit: u64, range: core.state.Range }
     Artist { visit: u64, artist: core.music.Collection }
@@ -24,7 +25,7 @@ pub enum Job {
 
 pub fn Job.lane(j: Job) -> Lane {
     match j {
-        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
+        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .Account
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
     }
@@ -35,7 +36,7 @@ priv fn Job.visit(j: Job) -> Option<u64> {
     match j {
         .Tracks { visit, .. } | .Home { visit, .. } => .Some(visit)
         .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
-        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .None
+        .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .None
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .None
     }
 }
@@ -122,7 +123,7 @@ priv fn Desk.next(d: Desk, lane: Lane) -> Job fails { std.sync.ChannelClosed } {
 }
 
 /// Whether the listener has moved on, or is gone.
-priv fn Desk.is_wanted_elsewhere(d: Desk, lane: Lane) -> bool {
+pub fn Desk.is_wanted_elsewhere(d: Desk, lane: Lane) -> bool {
     match lane {
         .Account => d.account.len() > 0 || d.account.is_closed()
         .Tracks => d.tracks.len() > 0 || d.tracks.is_closed()
@@ -180,6 +181,10 @@ priv fn work(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             load_tracks(d, shelf, .None, liked(), true)?
             // Last, since the rest works without them.
             if artists is .Some(why) { fail why }
+        }
+        // Nobody waits for it, and it is asked for again.
+        .Fresh => load_fresh(d, shelf) catch { why =>
+            std.sys.Stdio.eprintln("lubdub: what is new did not come: ${why.advice()}")
         }
         .Tracks { visit, list, keep } => load_tracks(d, shelf, .Some(visit), list, keep)?
         // Only the newest search counts, and this one is older.
@@ -500,12 +505,28 @@ priv fn load_home(d: Desk, shelf: app.shelf.Shelf, visit: u64, range: core.state
         "/me/top/artists?limit=$TOP&time_range=$since",
         "/me/top/tracks?limit=$TOP&time_range=$since",
     ])?
+    post(.Found { visit, found: home_of(shelf, got)? })
+    // Lists that nobody saved have only an address in there.
+    let lists = core.catalog.played_lists(got[0]) catch { std.json.Bad { .. } => fail .Garbled }
+    if meet_all(d, shelf, lists)? { post(.Found { visit, found: home_of(shelf, got)? }) }
+}
+
+/// The first page, made of what Spotify sent and of the lists that we know.
+priv fn home_of(shelf: app.shelf.Shelf, got: Vec<str>) -> core.music.Found
+    needs { std.sys.Fs } fails { core.account.Trouble }
+{
     let mine = shelf.library()
+    mine.append_move([c.clone() for c in shelf.met() if !c.title.is_empty()])
     let played = try core.catalog.recent(got[0], mine)
     let songs = try core.catalog.top_songs(got[2])
     let (.Ok(last), .Ok(tracks)) = (played, songs) else { fail .Garbled }
+    let playlists: Vec<core.music.Collection> = []
+    for c in mine {
+        let is_new = c.is_from_spotify() && !playlists.any({ p => p.uri == c.uri })
+        if is_new { playlists.push(c.clone()) }
+    }
     let artists = albums(got[1])?.items
-    post(.Found { visit, found: core.music.Found { tracks, albums: last, artists } })
+    core.music.Found { tracks, albums: last, artists, playlists }
 }
 
 /// How many pages one connection fetches before the window hears of them.
@@ -540,11 +561,17 @@ priv fn address(list: core.music.Collection) -> (u64, str) {
 }
 
 /// The first songs of a list, and the list as Spotify describes it now.
-priv fn start_of(d: Desk, visit: Option<u64>, list: core.music.Collection)
+priv fn start_of(d: Desk, shelf: app.shelf.Shelf, visit: Option<u64>, list: core.music.Collection)
     -> (core.music.Collection, core.catalog.Page<core.music.Track>)
     needs { Tools } fails { core.account.Trouble }
 {
     if !(list.kind() is .Album) {
+        // A pasted link is only an address.
+        if list.title.is_empty() {
+            let whole = describe(d, list.uri)?
+            meet(d, shelf, whole)
+            if visit is .Some(v) { post(.About { visit: v, list: whole }) }
+        }
         let (_, path) = address(list)
         return (list.clone(), tracks_page(list, get(d, "$path&offset=0")?)?)
     }
@@ -597,7 +624,7 @@ priv fn load_tracks(
             return
         }
     }
-    let (whole, first) = start_of(d, visit, list)?
+    let (whole, first) = start_of(d, shelf, visit, list)?
     bring(d, shelf, Reading { visit, keep, saved, count }, whole, first)?
     if whole.kind() is .Album { load_more(d, visit, whole)? }
 }

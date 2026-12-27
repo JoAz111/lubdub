@@ -1,0 +1,167 @@
+/// What is new: albums that came out lately, and playlists that the listener came across.
+namespace app.library
+
+/// How old an answer may be. New music comes out about once a week.
+priv const NEWS_FRESH_MS: u64 = 12 * 3_600_000
+/// How far back an album still counts as new.
+priv const NEW_DAYS: i64 = 90
+/// How many artists we ask about, how many of these come from the listener's favourites, and how
+/// many albums we show. Spotify allows only so many requests.
+priv const ASKED_MAX: u64 = 24
+priv const FAVOURITES: u64 = 15
+priv const NEWS_MAX: u64 = 20
+/// Two artists at a time, with a pause, since Spotify minds many requests at once.
+priv const ARTISTS_AT_ONCE: u64 = 2
+priv const PAUSE_MS: i64 = 500
+/// How many playlists outside of the library are remembered, and how many are looked up at once.
+priv const MET_MAX: u64 = 20
+priv const MEET_MAX: u64 = 5
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+
+/// The first day that still counts as new, written as Spotify does.
+priv fn new_since(now_ms: u64) -> str {
+    let today = (now_ms / 86_400_000).to_i64()
+    std.time.format_date(std.time.civil_from_days(today - NEW_DAYS))
+}
+
+/// The saved news at once, and then what Spotify has now, unless they are fresh.
+priv fn load_fresh(d: Desk, shelf: app.shelf.Shelf)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let now_ms = wall_ms()
+    if shelf.news() is .Some(have) {
+        post(.Fresh(have.fresh.clone()))
+        // A clock that was put back is no reason to wait for years.
+        if now_ms >= have.at_ms && now_ms - have.at_ms < NEWS_FRESH_MS { return }
+    }
+    let all: Vec<core.music.Collection> = []
+    for at in [0u64, FOUND_MAX] {
+        let path = "/search?type=album&limit=$FOUND_MAX&offset=$at&q=tag%3Anew"
+        all.append_move(move found(get(d, path)?)?.albums)
+    }
+    let yours: Vec<core.music.Collection> = []
+    let asked = asked_about(d, shelf)?
+    let at: u64 = 0
+    // Ends: each round moves on, up to the last artist.
+    while at < asked.len() {
+        // Someone wants to sign out. The next one starts from the beginning.
+        if d.is_wanted_elsewhere(.Account) { return }
+        let end = std.num.min(at + ARTISTS_AT_ONCE, asked.len())
+        let paths: Vec<str> = []
+        for i in at..end {
+            // Asked for together, the singles would come after all albums.
+            for group in ["album", "single"] { paths.push(albums_path(id_of(asked[i]), group, 0)) }
+        }
+        for json in get_all(d, paths)? { yours.append_move(move albums(json)?.items) }
+        at = end
+        std.sys.Clock.sleep(std.time.millis(PAUSE_MS))
+    }
+    let fresh = core.music.Fresh { yours: newest(yours, new_since(now_ms)), all: distinct(all) }
+    shelf.keep_news(app.shelf.News { at_ms: now_ms, fresh: fresh.clone() })
+    post(.Fresh(fresh))
+    renew_met(d, shelf)?
+}
+
+/// The artists whose news count: those played most, and those that the listener follows.
+priv fn asked_about(d: Desk, shelf: app.shelf.Shelf) -> Vec<str>
+    needs { Tools } fails { core.account.Trouble }
+{
+    let some: Vec<core.music.Collection> = []
+    if app.session.may(d.session, "user-top-read")? {
+        let path = "/me/top/artists?limit=$FAVOURITES&time_range=medium_term"
+        some = albums(get(d, path)?)?.items
+    }
+    some.append_move(artists_in(shelf.library()))
+    let out: Vec<str> = []
+    for a in some {
+        if out.len() < ASKED_MAX && !out.contains(a.uri) { out.push(a.uri.clone()) }
+    }
+    out
+}
+
+/// Each album once: Spotify has one for every version, and two artists may share it.
+priv fn distinct(all: Vec<core.music.Collection>) -> Vec<core.music.Collection> {
+    let out: Vec<core.music.Collection> = []
+    for c in all {
+        let is_there = out.any({ o =>
+            o.uri == c.uri || o.title == c.title && core.music.names(o.by) == core.music.names(c.by)
+        })
+        if !is_there { out.push(c.clone()) }
+    }
+    out
+}
+
+/// Those that came out on the day `since` or later, the newest first.
+priv fn newest(all: Vec<core.music.Collection>, since: str) -> Vec<core.music.Collection> {
+    // Of an old one, Spotify may know only the year.
+    let some = [c.clone() for c in all if c.released.len() == since.len() && c.released >= since]
+    some.sort_by { a, b => b.released.cmp(a.released) }
+    let out = distinct(some)
+    out.truncate(NEWS_MAX)
+    out
+}
+
+/// A playlist by its address.
+priv fn describe(d: Desk, uri: str) -> core.music.Collection
+    needs { Tools } fails { core.account.Trouble }
+{
+    let path = match core.music.target(uri) {
+        .List(.Artist) => "/artists/${id_of(uri)}"
+        _ => "/playlists/${id_of(uri)}?fields=uri,name,images,owner,snapshot_id"
+    }
+    about(get(d, path)?)?
+}
+
+/// Remembers a playlist, the newest first.
+priv fn meet(d: Desk, shelf: app.shelf.Shelf, c: core.music.Collection) needs { Tools } {
+    if !(c.kind() is .Playlist) { return }
+    d.changes.with { mut _all =>
+        let met: Vec<core.music.Collection> = [c.clone()]
+        met.append_move([m.clone() for m in shelf.met() if m.uri != c.uri])
+        met.truncate(MET_MAX)
+        shelf.keep_met(met)
+    }
+}
+
+/// Looks up those of `uris` that we do not know. Says whether there was one.
+priv fn meet_all(d: Desk, shelf: app.shelf.Shelf, uris: Vec<str>) -> bool
+    needs { Tools } fails { core.account.Trouble }
+{
+    let known = [c.uri.clone() for c in shelf.library()]
+    known.append_move([c.uri.clone() for c in shelf.met()])
+    let new = [u.clone() for u in uris if !known.contains(u)]
+    new.truncate(MEET_MAX)
+    let any = false
+    for uri in new {
+        if d.is_wanted_elsewhere(.Tracks) { break }
+        match try describe(d, uri) {
+            .Ok(c) => {
+                meet(d, shelf, c)
+                any = true
+            }
+            // Not for us. Remembered without a name, so that nobody asks again.
+            .Err(.Refused { .. } | .Garbled) => meet(d, shelf, core.music.Collection {
+                uri: uri.clone(),
+            })
+            .Err(why) => fail why
+        }
+    }
+    any
+}
+
+/// Spotify's own lists get another cover every week, and the address of an old one stops working.
+priv fn renew_met(d: Desk, shelf: app.shelf.Shelf) needs { Tools } fails { core.account.Trouble } {
+    let met = shelf.met()
+    // From the last to the first, so that the order stays.
+    for i in 0..met.len() {
+        let c = met[met.len() - 1 - i]
+        if c.title.is_empty() { continue }
+        if d.is_wanted_elsewhere(.Account) { return }
+        match try describe(d, c.uri) {
+            .Ok(now) => meet(d, shelf, now)
+            .Err(.Refused { .. } | .Garbled) => {}
+            .Err(why) => fail why
+        }
+    }
+}

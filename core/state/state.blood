@@ -93,6 +93,8 @@ pub enum Effect {
     StopSignIn
     SignOut
     LoadLibrary
+    /// What came out lately.
+    LoadFresh
     /// `keep` saves the songs for the next start. Only for lists in the library.
     LoadTracks { visit: u64, list: core.music.Collection, keep: bool }
     /// What the listener played last, and most.
@@ -137,6 +139,7 @@ pub enum News {
     Soloist(core.soloist.Event)
     /// The lists of the listener. Of the `complete` kinds, nothing is missing.
     Library { items: Vec<core.music.Collection>, complete: Vec<core.music.Kind> }
+    Fresh(core.music.Fresh)
     /// Every song that the listener likes.
     Likes { uris: Vec<str> }
     /// Spotify did what [[Effect.Keep]] asked for.
@@ -211,6 +214,9 @@ pub struct State {
     pub complete: Vec<core.music.Kind> = []
     /// The addresses of the liked songs. `.None` until we know them.
     pub likes: Option<std.Set<str>> = .None
+    /// What came out lately, and when to ask for it again.
+    pub fresh: core.music.Fresh = core.music.Fresh {}
+    pub fresh_by_ms: u64 = 0
     /// Changes on their way to Spotify, the oldest first.
     pub pledges: Vec<Pledge> = []
     pub menu: Option<Menu> = .None
@@ -231,7 +237,7 @@ pub struct State {
     /// The last searches, artists and first pages, the newest at the end.
     pub known: Vec<Known> = []
     /// What the open page shows besides [[tracks]]. On the first page, `albums` is whatever was
-    /// played last.
+    /// played last, and `playlists` are those that Spotify made.
     pub albums: Vec<core.music.Collection> = []
     pub artists: Vec<core.music.Collection> = []
     pub playlists: Vec<core.music.Collection> = []

@@ -132,6 +132,16 @@ priv fn library() -> Vec<core.music.Collection> {
     out
 }
 
+/// As Spotify makes them for each listener.
+priv fn from_spotify() -> Vec<core.music.Collection> {
+    let names = ["Discover Weekly", "Release Radar", "Daily Mix 1", "On Repeat"]
+    [core.music.Collection {
+        uri: "spotify:playlist:${i + 20}", title: names[i].clone(),
+        by: [core.music.Link { name: "Spotify" }],
+        art: "demo:${i + 20}", poster: "demo:${i + 20}",
+    } for i in 0..names.len]
+}
+
 priv fn fits(name: str, text: str) -> bool {
     (try std.text.find_fold_from(name, text, 0)).is_ok()
 }
@@ -251,6 +261,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             let uris = ["spotify:track:$n" for n in [1u64, 3, 4]]
             [.Library { items, complete: [.Album, .Artist] }, .Likes { uris }]
         }
+        .LoadFresh => [.Fresh(core.music.Fresh {
+            yours: [album(n) for n in 10..18u64], all: [album(n) for n in 20..36u64] })]
         .Search { visit, text } => [.Found { visit, found: find(text) }]
         .LoadHome { visit, range } => {
             let first = match range { .Month => 0u64, .HalfYear => 5, .Year => 9 }
@@ -258,7 +270,7 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             last.append_move([album(n) for n in 0..6u64])
             let artists = [artist((n + first) % 5) for n in 0..5u64]
             [.Found { visit, found: core.music.Found {
-                tracks: songs(first, 14), albums: last, artists } }]
+                tracks: songs(first, 14), albums: last, artists, playlists: from_spotify() } }]
         }
         .LoadArtist { visit, artist: who } => {
             let list = artist(number(who.uri) % 5)

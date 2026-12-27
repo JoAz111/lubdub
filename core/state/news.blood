@@ -78,6 +78,7 @@ pub fn receive(mut s: State, move news: News) {
             s.complete = complete
             mark_pledges(mut s)
         }
+        .Fresh(fresh) => if has_owner(s) { s.fresh = fresh }
         .Likes { uris } => if has_owner(s) {
             let all = std.Set.with_capacity<str>(uris.len())
             for uri in uris { all.insert(uri.clone()) }

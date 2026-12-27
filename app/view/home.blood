@@ -5,6 +5,8 @@ priv const RANGES: [(core.state.Range, str); 3] = [
     (.Month, "4 weeks"), (.HalfYear, "6 months"), (.Year, "1 year"),
 ]
 
+priv const NEW_FROM_YOURS: str = "New from your artists"
+
 /// A line above the favourites, with how far back they go.
 priv fn ranges(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
     v.row("since", ui.Box { w: .Fixed(width), h: .Fixed(HEADING_H), align: .Center }) { mut v =>
@@ -95,6 +97,9 @@ priv fn home_page(
         card_lines(s, "last", s.albums, 1, width, mut v, mut places)
         // A short time may be empty when a longer one is not.
         if s.load is .Ready {
+            let one: Option<core.music.Group> = .None
+            cards(s, NEW_FROM_YOURS, s.fresh.yours, one, 1, width, mut v, mut places)
+            cards(s, "From Spotify", s.playlists, one, 1, width, mut v, mut places)
             v.spacer("gap", .Fill, .Fixed(app.look.GAP))
             ranges(s, width, mut v)
             card_lines(s, "artists", s.artists, 1, width, mut v, mut places)

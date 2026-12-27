@@ -16,6 +16,8 @@ priv struct Pretended {
     /// The next answers have this status, so many times.
     bad: u64 = 0
     bad_left: u64 = 0
+    /// Whether the last songs came from a list that is not in the library.
+    elsewhere: bool = false
     asked: Vec<str> = []
     heard: Vec<core.state.News> = []
     kept: str = ""
@@ -44,6 +46,13 @@ priv fn whole(total: u64) -> str {
 priv const PLAYED: str = r#"{"items":[
     {"track":{"uri":"spotify:track:1"},"context":{"uri":"spotify:playlist:x"}},
     {"track":{"uri":"spotify:track:2","album":{"uri":"spotify:album:z"}},"context":null}]}"#
+
+/// Two songs from a list that is not in the library.
+priv const PLAYED_ELSEWHERE: str = r#"{"items":[
+    {"track":{"uri":"spotify:track:1","album":{"uri":"spotify:album:z"}},
+        "context":{"uri":"spotify:playlist:dw"}},
+    {"track":{"uri":"spotify:track:2","album":{"uri":"spotify:album:z"}},
+        "context":{"uri":"spotify:playlist:dw"}}]}"#
 
 priv const FOUND: str = r#"{"tracks":{"items":[
     {"uri":"spotify:track:1","name":"One","artists":[{"uri":"spotify:artist:a","name":"Ada"}]},
@@ -78,7 +87,9 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
             if path.contains("/tracks") { songs(from, p.songs) } else { whole(p.songs) }
         } else if path.starts_with("/me/following") {
             r#"{"artists":{"items":[{"uri":"spotify:artist:a","name":"Ada"}]}}"#
-        } else if path.contains("recently-played") { PLAYED.clone() }
+        } else if path.contains("recently-played") {
+            if p.elsewhere { PLAYED_ELSEWHERE.clone() } else { PLAYED.clone() }
+        }
         else if path.starts_with("/me/top/tracks") { songs(0, 3) }
         else if path.starts_with("/me/top/artists") {
             r#"{"total":1,"items":[{"uri":"spotify:artist:a","name":"Ada"}]}"#
@@ -89,11 +100,17 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
             r#"{"uri":"spotify:artist:a","name":"Ada","images":[{"url":"face","width":300}]}"#
         } else if path.starts_with("/artists/") {
             r#"{"total":30,"items":[{"uri":"spotify:album:c","name":"C"}]}"#
+        } else if path.contains("tag%3Anew") {
+            r#"{"albums":{"items":[{"uri":"spotify:album:n","name":"N"}]}}"#
         } else if path.starts_with("/search?") { FOUND.clone() }
         else if path.contains("/items?") { rows("item", from, 100, p.songs) }
         else if path.starts_with("/me/playlists") {
             let list = "{\"uri\":\"spotify:playlist:x\",\"snapshot_id\":\"${p.version}\"}"
             "{\"total\":1,\"items\":[$list]}"
+        } else if path.starts_with("/playlists/") {
+            let id = path.split("?")[0].replace("/playlists/", "")
+            let head = "\"uri\":\"spotify:playlist:$id\",\"name\":\"Weekly $id\""
+            "{$head,\"owner\":{\"display_name\":\"Spotify\"}}"
         } else if path.contains("devices") { r#"{"devices":[{"id":"d1","name":"Lubdub"}]}"# }
         else { "" }
     app.Answer { status: 200, body }
@@ -487,4 +504,86 @@ test "the first page shows what was played, or says that it may not" {
         assert found.artists.len() == 1 && found.tracks.len() == 3
         assert g.asked().any({ a => a.contains("time_range=medium_term") })
     }
+}
+
+test "a list of Spotify's that was played shows by its name, and is looked up once" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        g.set { mut p => p.elsewhere = true }
+        let home = Job.Home { visit: 7, range: .Month }
+        let news = g.does([.FindAccount, .Library, home.clone()])
+        let .Found { found, .. } = news[news.len() - 1] else {
+            assert false
+            return
+        }
+        assert found.albums.len() == 1 && found.albums[0].title == "Weekly dw"
+        assert [c.uri.clone() for c in found.playlists] == ["spotify:playlist:dw"]
+        let _ = g.asked()
+        assert g.does([home.clone()]).len() == 1
+        assert !g.asked().any({ a => a.starts_with("/playlists/") })
+        // One that Spotify does not describe is not asked for again and again.
+        let _ = g.does([.SignOut])
+        g.set { mut p =>
+            p.kept = "r${p.valid}"
+            p.broken = .Some("/playlists/")
+        }
+        let _ = g.does([.FindAccount, home.clone()])
+        let _ = g.asked()
+        let again = g.does([home])
+        assert again.len() == 1 && again[0] is .Found { found: f, .. } && f.playlists.is_empty()
+        assert !g.asked().any({ a => a.starts_with("/playlists/") })
+    }
+}
+
+test "a pasted list gets its name first, and then its songs" {
+    provide { Alone } {
+        let g = stage(3)
+        defer g.end()
+        let pasted = core.music.Collection { uri: "spotify:playlist:dw" }
+        let job = Job.Tracks { visit: 4, list: pasted, keep: false }
+        let news = g.does([.FindAccount, job])
+        assert news[1] is .About { visit: 4, list } && list.title == "Weekly dw"
+        assert parts(news) == [(0, 3, false)]
+    }
+}
+
+test "news are asked for twice a day at most, and wait for nobody" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let news = g.does([.FindAccount, .Library, .Fresh])
+        let .Fresh(fresh) = news[news.len() - 1] else {
+            assert false
+            return
+        }
+        assert fresh.all.len() == 1
+        assert g.asked().len() < 60
+        assert g.does([.Fresh]) == [core.state.News.Fresh(fresh.clone())]
+        assert g.asked().is_empty()
+        std.sys.Clock.sleep(std.time.seconds(13 * 3_600))
+        // Without Spotify, what we have still shows, and nobody is told.
+        g.set { mut p => p.broken = .Some("/") }
+        assert g.does([.Fresh]) == [core.state.News.Fresh(fresh.clone())]
+        assert !g.asked().is_empty()
+    }
+}
+
+priv fn one(title: str, released: str) -> core.music.Collection {
+    core.music.Collection {
+        uri: "spotify:album:$title$released", title: title.clone(), released: released.clone(),
+    }
+}
+
+test "only what came out lately is new, the newest first and each once" {
+    let all: Vec<core.music.Collection> = [
+        one("Old", "2026-05-01"), one("Year", "2026"), one("A", "2026-12-01"),
+        one("B", "2026-12-24"), one("A", "2026-12-02"), one("Edge", "2026-09-28"),
+    ]
+    // 27 December 2026.
+    let since = new_since(1_798_329_600_000)
+    assert since == "2026-09-28"
+    let got = newest(all, since)
+    assert [c.title.clone() for c in got] == ["B", "A", "Edge"]
+    assert got[1].released == "2026-12-02"
 }

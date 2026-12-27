@@ -60,9 +60,11 @@ pub struct Collection {
     pub poster: str = ""
     /// Changes with every change to the songs. Empty when Spotify does not say.
     pub version: str = ""
-    /// Only albums have these three. The label is known once the album was opened.
+    /// Only albums have these four. The label is known once the album was opened.
     pub group: Group = .Album
     pub year: str = ""
+    /// The whole day, as `2026-12-27`, or as much of it as Spotify knows.
+    pub released: str = ""
     pub label: str = ""
 }
 
@@ -88,6 +90,38 @@ pub fn target(uri: str) -> Target {
 
 pub fn Collection.kind(c: Collection) -> Kind {
     match target(c.uri) { .List(kind) => kind, .Song | .Episode | .Other => .Playlist }
+}
+
+/// Whether Spotify itself made this playlist, such as Discover Weekly. It keeps their songs to
+/// itself, but it plays them.
+pub fn Collection.is_from_spotify(c: Collection) -> bool {
+    c.kind() is .Playlist && c.by.any({ l => l.name == "Spotify" })
+}
+
+priv const SITE: str = "https://open.spotify.com/"
+/// Longer than any number that Spotify gives to something.
+priv const ID_MAX: u64 = 64
+
+/// The address of the list that a pasted link leads to, from Spotify's site or as Spotify itself
+/// writes it. `.None` for everything else.
+pub fn pasted(text: str) -> Option<str> {
+    let plain = text.trim().clone()
+    let parts: Vec<str> = if plain.starts_with(SITE) {
+        [p.clone() for p in plain.replace(SITE, "").split("?")[0].split("/")]
+    } else if plain.starts_with("spotify:") {
+        [p.clone() for p in plain.replace("spotify:", "").split(":")]
+    } else { return .None }
+    // Some have the language in front.
+    if parts[0].starts_with("intl-") { let _ = parts.try_remove(0) }
+    if parts.len() != 2 { return .None }
+    let id = parts[1].clone()
+    let is_id = !id.is_empty() && id.len() <= ID_MAX
+        && std.bytes.of_str(id).all({ b =>
+            b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+        })
+    if !is_id { return .None }
+    let uri = "spotify:${parts[0]}:$id"
+    if target(uri) is .List(.Playlist | .Album | .Artist) { .Some(uri) } else { .None }
 }
 
 /// In which order the library shows the kinds.
@@ -134,7 +168,7 @@ pub fn web_page(uri: str) -> Option<str> {
     }
     let parts = uri.split(":")
     if parts.len() != 3 || parts[2].is_empty() { return .None }
-    .Some("https://open.spotify.com/${parts[1]}/${parts[2]}")
+    .Some("$SITE${parts[1]}/${parts[2]}")
 }
 
 /// What a search finds, what an artist has made, or what the listener played.
@@ -144,6 +178,15 @@ pub struct Found {
     pub albums: Vec<Collection> = []
     pub artists: Vec<Collection> = []
     pub playlists: Vec<Collection> = []
+}
+
+/// Albums and singles that came out lately, the newest first.
+@derive(Eq, Show, std.Draw, std.Json)
+pub struct Fresh {
+    /// By artists that the listener follows or plays most.
+    pub yours: Vec<Collection> = []
+    /// By anyone.
+    pub all: Vec<Collection> = []
 }
 
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

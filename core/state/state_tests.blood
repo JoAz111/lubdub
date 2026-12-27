@@ -316,6 +316,8 @@ test "a search waits for the last letter, and what it found is kept" {
     assert s.open() == "spotify:album:b" && s.tracks.is_empty() && s.albums.is_empty()
     s.query = "ada"
     s.outbox = []
+    // What is new came only a moment ago.
+    s.fresh_by_ms = s.now_ms + 1
     update(mut s, .Back)
     assert s.page is .Search && s.tracks.len() == 2 && s.outbox.is_empty()
     update(mut s, .Back)
@@ -349,7 +351,8 @@ test "the first page shows what it knows, and asks again only when that is old" 
     let s = State { account: .SignedIn, now_ms: 1_000 }
     update(mut s, .Find)
     update(mut s, .ShowHome)
-    assert s.outbox == [Effect.LoadHome { visit: 2, range: .Month }]
+    // What is new is asked for once, and not with every page.
+    assert s.outbox == [Effect.LoadFresh, Effect.LoadHome { visit: 2, range: .Month }]
     receive(mut s, .Found { visit: 2, found: core.music.Found { tracks: [song("x")] } })
     s.outbox = []
     update(mut s, .Find)
@@ -641,4 +644,51 @@ test "a pasted key is trimmed, saved once and never shown" {
     assert s.key.is_empty() && s.sound is .Installing && s.outbox.len() == 1
     assert s.outbox[0] is .SaveKey { key } && key.reveal() == "abc123"
     assert !"${s.outbox[0]}".contains("abc123")
+}
+
+test "a pasted link opens its list, and everything else is a search" {
+    let id = "37i9dQZEVXcABCDEFghijk"
+    let uri = "spotify:playlist:$id"
+    for text in [
+        "https://open.spotify.com/playlist/$id?si=12ab", " https://open.spotify.com/playlist/$id\n",
+        "https://open.spotify.com/intl-de/playlist/$id", uri.clone(),
+    ] {
+        let s = State { account: .SignedIn, now_ms: 1_000 }
+        update(mut s, .SearchText { text: text.clone() })
+        assert s.open() == uri && s.query.is_empty()
+        let asked = core.music.Collection { uri: uri.clone() }
+        assert s.outbox == [Effect.LoadTracks { visit: s.visit, list: asked, keep: false }]
+        receive(mut s, .About { visit: s.visit, list: core.music.Collection {
+            uri: uri.clone(), title: "Discover Weekly" } })
+        // Spotify keeps the songs to itself. The list can still be played.
+        receive(mut s, .LoadFailed { visit: s.visit })
+        s.sound = .Ready
+        s.outbox = []
+        update(mut s, .PlayAll)
+        assert s.outbox == [Effect.Soloist(.Play { uri: uri.clone() })]
+    }
+    for text in [
+        "spotify", "https://open.spotify.com", "https://open.spotify.com/playlist/",
+        "https://open.spotify.com/track/$id", "https://example.com/playlist/$id",
+        "https://open.spotify.com/playlist/../$id", "spotify:playlist:a b", "spotify:playlist:é",
+    ] {
+        let s = State { account: .SignedIn }
+        update(mut s, .SearchText { text: text.clone() })
+        assert s.page is .Search && s.query == text
+    }
+}
+
+test "new albums open from the first page, and leave with whoever signs out" {
+    let s = State { account: .SignedIn, now_ms: 1_000 }
+    let by: Vec<core.music.Link> = [core.music.Link { uri: "spotify:artist:a", name: "Ada" }]
+    let album = core.music.Collection { uri: "spotify:album:n", title: "New", by }
+    receive(mut s, .Fresh(core.music.Fresh { yours: [album.clone()] }))
+    update(mut s, .Open { uri: "spotify:artist:a" })
+    assert s.open() == "spotify:artist:a"
+    update(mut s, .Open { uri: album.uri.clone() })
+    assert s.page == Page.List { list: album.clone() }
+    receive(mut s, .Account(.SignedOut))
+    assert s.fresh == core.music.Fresh {}
+    receive(mut s, .Fresh(core.music.Fresh { yours: [album] }))
+    assert s.fresh == core.music.Fresh {}
 }

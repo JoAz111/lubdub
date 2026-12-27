@@ -6,6 +6,9 @@ namespace app.shelf
 @derive(std.Json, Eq)
 pub struct Songs { pub version: str, pub total: u64, pub tracks: Vec<core.music.Track> }
 
+/// What came out lately, as it was at `at_ms`.
+@derive(std.Json, Eq) pub struct News { pub at_ms: u64, pub fresh: core.music.Fresh }
+
 /// `.None` when the system did not say where files are kept.
 pub struct Shelf { priv at: Option<str> }
 
@@ -61,6 +64,27 @@ pub fn Shelf.keep_library(s: Shelf, all: Vec<core.music.Collection>)
     needs { std.sys.Fs, std.sys.Stdio }
 {
     s.write("lists/library.json", std.json.encode(all))
+}
+
+/// Playlists outside of the library that the listener came across. One without a title is one that
+/// Spotify does not describe.
+pub fn Shelf.met(s: Shelf) -> Vec<core.music.Collection> needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return [] }
+    read<Vec<core.music.Collection>>("$at/lists/met.json") ?? []
+}
+
+pub fn Shelf.keep_met(s: Shelf, all: Vec<core.music.Collection>)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    s.write("lists/met.json", std.json.encode(all))
+}
+
+pub fn Shelf.news(s: Shelf) -> Option<News> needs { std.sys.Fs } {
+    read<News>("${s.at.clone()?}/lists/news.json")
+}
+
+pub fn Shelf.keep_news(s: Shelf, news: News) needs { std.sys.Fs, std.sys.Stdio } {
+    s.write("lists/news.json", std.json.encode(news))
 }
 
 /// The address comes from outside, so it is no name for a file.

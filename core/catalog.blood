@@ -156,6 +156,7 @@ priv fn collection_of(w: WireList) -> Option<core.music.Collection> {
         // A whole date, or only its year.
         let date = w.release_date.clone() ?? ""
         c.year = date[0..date.floor_char_boundary(std.num.min(date.len(), 4))].clone()
+        c.released = date
     }
     .Some(c)
 }
@@ -260,6 +261,18 @@ pub fn recent(json: str, mine: Vec<core.music.Collection>) -> Vec<core.music.Col
         }
         let .Some(c) = found else { continue }
         if !out.any({ o => o.uri == c.uri }) { out.push(c) }
+    }
+    out
+}
+
+/// The playlists that the last songs came from, the newest first and each once.
+pub fn played_lists(json: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    for row in std.json.decode<WirePlays>(json)?.items ?? [] {
+        let .Some(play) = row else { continue }
+        let .Some(c) = play.context else { continue }
+        let uri = c.uri.clone() ?? ""
+        if core.music.target(uri) is .List(.Playlist) && !out.contains(uri) { out.push(uri) }
     }
     out
 }

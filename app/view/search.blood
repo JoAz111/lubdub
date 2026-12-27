@@ -14,7 +14,7 @@ priv fn search_field(s: core.state.State, width: f32, mut v: ui.View<core.state.
     v.row("find", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
         let style = field_style(mut v, s.query.is_empty(), false)
         let w = ui.Sizing.Fixed { pt: std.num.min(width, 420.0) }
-        let hint = "Songs, albums, artists and playlists"
+        let hint = "Songs, albums, artists, or a Spotify link"
         v.field("text", hint, s.query, ui.FieldSpec { w, h: .Fixed(40.0), style }) {
             move text => .SearchText { text }
         }
@@ -73,10 +73,14 @@ priv fn cards(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    let some = [c.clone() for c in all if group.is_none() || group == .Some(c.group)]
-    if some.is_empty() { return }
+    if group is .Some(g) {
+        let some = [c.clone() for c in all if c.group == g]
+        cards(s, title, some, .None, rows, width, mut v, mut places)
+        return
+    }
+    if all.is_empty() { return }
     heading(mut v, "$title-head", title, width)
-    card_lines(s, title, some, rows, width, mut v, mut places)
+    card_lines(s, title, all, rows, width, mut v, mut places)
 }
 
 /// `all` side by side, on at most `rows` lines that reach from edge to edge.
@@ -171,6 +175,11 @@ priv fn search_page(
                 v.spacer("before", .Fill, .Fixed(app.look.GAP))
                 way_in(s, mut v)
                 return
+            }
+            if s.query.trim().is_empty() {
+                // Before there is a question, whatever is new.
+                cards(s, NEW_FROM_YOURS, s.fresh.yours, .None, 1, width, mut v, mut places)
+                cards(s, "Just released", s.fresh.all, .None, MANY, width, mut v, mut places)
             }
             found(s, width, mut v, mut places)
             if hint(s) is .Some(text) {

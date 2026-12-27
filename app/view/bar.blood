@@ -31,20 +31,6 @@ priv fn notice(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     }
 }
 
-/// What Spotify sends right now. Little is lost without it, so it shows only under the pointer.
-priv fn quality(p: core.player.Player, mut v: ui.View<core.state.Msg>) {
-    if p.track.is_none() { return }
-    let .Some(name) = p.quality.name() else { return }
-    let st = v.style(ui.Style {
-        font: font(app.look.SMALL),
-        color: .Some(app.look.color(app.look.MUTED)),
-        opacity: 0.0,
-        hover_opacity: .Some(1.0),
-        inherit_hover: true,
-    })
-    v.text("quality", name, st)
-}
-
 /// The frame that shows around the cover under the pointer. Nothing may lie on the cover itself.
 priv const FRAME: f32 = 4.0
 priv const BAR_ART: f32 = 54.0
@@ -104,16 +90,22 @@ priv fn playing_song(
         // As wide as the names, so that the heart stands beside them.
         let title_f = font(app.look.BODY, app.look.MEDIUM)
         let by = core.music.names(t.artists)
+        let small = font(app.look.SMALL)
+        // What Spotify sends right now.
+        let quality = s.player.quality.name() ?? ""
         let need = std.num.max(
-            v.measure_text(t.title, title_f),
-            v.measure_text(by, font(app.look.SMALL)) + 4.0 * LINK_GAP,
+            std.num.max(v.measure_text(t.title, title_f), v.measure_text(quality, small)),
+            v.measure_text(by, small) + 4.0 * LINK_GAP,
         )
         let names_w = std.num.min(need + 1.0, most)
         v.col("names", ui.Box { w: .Fixed(names_w), gap: 2.0 }) { mut v =>
             // As everywhere, the song leads to its album.
             let title = core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }
             links(mut v, "title", [title], names_w, title_f, app.look.INK)
-            links(mut v, "by", t.artists, names_w, font(app.look.SMALL), app.look.MUTED)
+            links(mut v, "by", t.artists, names_w, small, app.look.MUTED)
+            let best = s.player.quality is .Lossless { .. }
+            let rgb = if best { app.look.GREEN } else { app.look.FAINT }
+            if !quality.is_empty() { line(mut v, "quality", quality, names_w, small, rgb) }
         }
         if known {
             v.stack("heart", ui.Box { w: .Fixed(TOOL), h: .Fixed(TOOL) }) { mut v =>
@@ -129,7 +121,6 @@ priv fn sound(s: core.state.State, wing: f32, mut v: ui.View<core.state.Msg>) {
         "sound",
         ui.Box { w: .Fixed(wing), align: .Center, justify: .End, gap: app.look.NEAR },
     ) { mut v =>
-        quality(p, mut v)
         let (label, rgb) = if s.shows_queue { ("Hide the queue", app.look.INK) } else {
             ("Show the queue", app.look.MUTED)
         }
