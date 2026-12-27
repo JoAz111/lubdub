@@ -79,7 +79,7 @@ pub fn keep(folder: str, r: app.Request, body: str, now_ms: u64)
     needs { std.sys.Fs, std.sys.Stdio }
 {
     // One that was cut off would be wrong for days.
-    if lasts_ms(r) == 0 || !body.trim().ends_with("}") { return }
+    if lasts_ms(r) == 0 || (try std.json.Value.parse(body)).is_err() { return }
     let (best, oldest): (u64, u64) = (0, std.u64.MAX)
     for place in 0..PLACES {
         let there = read(file_of(folder, r, place))

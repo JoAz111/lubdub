@@ -1,6 +1,10 @@
 /// The library against a Spotify that is only pretended.
 namespace app.library
 
+/// What can go wrong with the next request.
+@derive(Copy, Eq, Show, std.Draw)
+priv enum Mood { Offline, Broken, Garbled, ShortBreak, QuotaUsedUp }
+
 /// What the pretended Spotify is asked, and what it does.
 priv struct Pretended {
     /// How many songs are liked.
@@ -25,6 +29,14 @@ priv struct Pretended {
     asked: Vec<str> = []
     /// When each request came.
     at_ms: Vec<u64> = []
+    mood: Option<Mood> = .None
+    /// Which kinds of requests have to wait, and until when. The empty kind is all of them.
+    breaks: Vec<(str, u64)> = []
+    /// How often someone asked during a break, and how often there were too many at once.
+    disobeyed: u64 = 0
+    rushed: u64 = 0
+    /// Which moods someone met.
+    met: Vec<Mood> = []
     heard: Vec<core.state.News> = []
     kept: str = ""
 }
@@ -135,6 +147,66 @@ priv layer app.Web.Fake(all: Shared<Mutex<Pretended>>): app.Web needs { std.sys.
     }
 }
 
+/// More than this in half a minute is too much for the strict Spotify. The real one does not say.
+/// It stopped us after about 50.
+priv const STRICT_MOST: u64 = 40
+priv const LONG_BREAK_S: u64 = 25_320
+
+/// Says no to `r`, or lets it through. `before` are the breaks from before these requests.
+priv fn Pretended.refuse(
+    mut p: Pretended,
+    r: app.Request,
+    now: u64,
+    before: Vec<(str, u64)>,
+) -> Option<app.Answer> {
+    if !r.url.starts_with(app.session.API) { return .None }
+    let kind = app.answers.kind_of(r.url)
+    if before.any({ b => (b.0.is_empty() || b.0 == kind) && now < b.1 }) {
+        p.disobeyed += 1
+        return .Some(app.Answer { status: 429, wait_s: LONG_BREAK_S })
+    }
+    if p.at_ms.count({ at => now < at + 30_000 }) >= STRICT_MOST {
+        p.rushed += 1
+        p.breaks.push(("", now + LONG_BREAK_S * 1_000))
+        return .Some(app.Answer { status: 429, wait_s: LONG_BREAK_S })
+    }
+    let .Some(mood) = p.mood else { return .None }
+    p.mood = .None
+    p.met.push(mood)
+    .Some(match mood {
+        .Offline => app.Answer {}
+        .Broken => app.Answer { status: 500 }
+        .Garbled => app.Answer { status: 200, body: "{\"items\":[{\"uri\":\"a\"}" }
+        .ShortBreak => {
+            p.breaks.push(("", now + 3_000))
+            app.Answer { status: 429, wait_s: 3 }
+        }
+        .QuotaUsedUp => {
+            p.breaks.push((kind, now + LONG_BREAK_S * 1_000))
+            let body = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#
+            app.Answer { status: 429, wait_s: LONG_BREAK_S, body }
+        }
+    })
+}
+
+/// Stands before another Spotify, and stops whoever asks too much, as the real one does.
+priv layer app.Web.Strict(all: Shared<Mutex<Pretended>>): app.Web
+    needs { app.Web, std.sys.Clock }
+{
+    fn ask(requests: Vec<app.Request>) -> Vec<app.Answer> {
+        let now = wall_ms()
+        let before = all.with_mutex { mut p => p.breaks.clone() }
+        let out: Vec<app.Answer> = []
+        for r in requests {
+            let no = all.with_mutex { mut p => p.refuse(r, now, before) }
+            if no is .Some(answer) { out.push(answer) } else {
+                out.append_move(app.Web.ask([r.clone()]))
+            }
+        }
+        out
+    }
+}
+
 priv layer app.Mail.Fake(all: Shared<Mutex<Pretended>>): app.Mail {
     fn post(move parcel: app.Parcel) {
         all.with_mutex { mut p => if parcel is .News(news) { p.heard.push(news.clone()) } }
@@ -171,7 +243,7 @@ priv fn does(
 ) -> Vec<core.state.News>
     needs { Alone }
 {
-    provide { app.Web.Fake(all), app.Mail.Fake(all), app.Vault.Fake(all) } {
+    provide { app.Web.Fake(all), app.Web.Strict(all), app.Mail.Fake(all), app.Vault.Fake(all) } {
         for job in jobs { work(d, shelf, job.clone()) catch { why => post(.Trouble(why)) } }
     }
     all.with_mutex { mut p => std.mem.take(mut p.heard) }
@@ -798,6 +870,55 @@ priv const DAY_MOST: u64 = 330
 
 /// In half a minute: all turns at once, and those that come back meanwhile.
 priv const AT_MOST: u64 = 35
+
+test "on a bad day nobody asks during a break, and the next day all is well" {
+    let seen = verify.ReachTracker.new()
+    for mood in [Mood.Offline, .Broken, .Garbled, .ShortBreak, .QuotaUsedUp] {
+        seen.expect(.Sometimes, "$mood")
+    }
+    verify.property(seed: 23, trials: 40) { mut t =>
+        provide { Alone } {
+            let g = stage(60)
+            defer g.end()
+            let now = sit_down(g)
+            for _ in 0..30u64 {
+                if t.pick(3) == 0 {
+                    let mood = t.draw<Mood>()
+                    g.set { mut p => p.mood = .Some(mood) }
+                }
+                act(mut now, g, mut t)
+                now.wait(g, 400 + t.pick(60_000))
+                if t.pick(12) == 0 { get_up(std.mem.replace(mut now, sit_down(g))) }
+            }
+            get_up(move now)
+            let good = false
+            g.set { mut p =>
+                p.mood = .None
+                good = p.disobeyed == 0 && p.rushed == 0
+                for mood in p.met { let _ = seen.sometimes("$mood", true) }
+            }
+            std.sys.Clock.sleep(std.time.seconds(86_400))
+            let next = sit_down(g)
+            let is_well = next.s.load is .Ready && next.s.trouble.is_none()
+                && next.s.library.len() > 1 && next.s.tracks.len() > 0
+            get_up(move next)
+            good && is_well
+        }
+    }
+    seen.assert_all()
+}
+
+test "an answer that was cut off is not remembered" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let _ = g.does([.FindAccount])
+        let search = Job.Search { visit: 1, text: "ada" }
+        g.set { mut p => p.mood = .Some(.Garbled) }
+        assert g.does([search.clone()]) == [core.state.News.Trouble(.Garbled)]
+        assert g.does([search])[0] is .Found { found, .. } && found.tracks.len() == 2
+    }
+}
 
 test "whoever clicks as fast as they can is slowed down, and gets everything" {
     provide { Alone } {

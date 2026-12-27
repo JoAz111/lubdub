@@ -312,6 +312,10 @@ port. A random port reduces this but doesn't remove it.
     played last five minutes. During a break, an older answer is shown.
   - **Turns** (Blood's `ratelimit`): 20 requests at once, and then one every two seconds. Long lists
     and new music leave ten of them for the listener.
+  - **The strict Spotify** (`app.Web.Strict` in the tests) stands before the pretended one in every
+    test of the library. It stops whoever asks too much, as the real one does, and has bad moods:
+    offline, errors, answers that are cut off, breaks and used-up quotas. `ReachTracker` sees to it
+    that each of them was met.
   - **The test** `busy days stay far below what Spotify allows` plays whole days of random use
     with the real state and library, and counts what they ask. Look there before adding a request.
 - The library is asked for again at a start only when ten minutes have passed.
