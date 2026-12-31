@@ -133,12 +133,20 @@ priv fn library() -> Vec<core.music.Collection> {
 }
 
 /// As Spotify makes them for each listener.
-priv fn from_spotify() -> Vec<core.music.Collection> {
-    let names = ["Discover Weekly", "Release Radar", "Daily Mix 1", "On Repeat"]
+priv const MADE: [str; 8] = [
+    "Discover Weekly", "Daily Mix 1", "Release Radar", "Daily Mix 2", "On Repeat", "Daily Mix 3",
+    "Repeat Rewind", "Daily Mix 4",
+]
+priv const TOP_MIXES: [str; 8] = [
+    "Indie Mix", "Mira Vale Mix", "2000s Mix", "Upbeat Mix", "Folk Mix", "Oslo Hotel Mix",
+    "Chill Mix", "1990s Mix",
+]
+
+priv fn from_spotify(first: u64, names: [str]) -> Vec<core.music.Collection> {
     [core.music.Collection {
-        uri: "spotify:playlist:${i + 20}", title: names[i].clone(),
+        uri: "spotify:playlist:${i + first}", title: names[i].clone(),
         by: [core.music.Link { name: "Spotify" }],
-        art: "demo:${i + 20}", poster: "demo:${i + 20}",
+        art: "demo:${i + first}", poster: "demo:${i + first}",
     } for i in 0..names.len]
 }
 
@@ -252,7 +260,11 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             g.queue = [song(number(uri)) for uri in uris.slice(1, uris.len())]
             g.obey(.Play { uri: uris[0].clone() }, now_ms)
         }
-        .FindAccount | .SignIn { .. } => [.Account(.SignedIn)]
+        .FindAccount | .SignIn { .. } => [.Account(.SignedIn), .Grant(.On)]
+        .JoinMixes => [.Grant(.On)]
+        .LeaveMixes => [.Grant(.Off)]
+        .LoadMixes => [.Mixes(core.music.Mixes {
+            made: from_spotify(20, MADE), top: from_spotify(40, TOP_MIXES) })]
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => {
             let items = library()
@@ -270,7 +282,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             last.append_move([album(n) for n in 0..6u64])
             let artists = [artist((n + first) % 5) for n in 0..5u64]
             [.Found { visit, found: core.music.Found {
-                tracks: songs(first, 14), albums: last, artists, playlists: from_spotify() } }]
+                tracks: songs(first, 14), albums: last, artists,
+                playlists: from_spotify(60, ["This Is Pale Signal"]) } }]
         }
         .LoadArtist { visit, artist: who } => {
             let list = artist(number(who.uri) % 5)

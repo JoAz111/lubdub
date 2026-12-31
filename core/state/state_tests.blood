@@ -693,6 +693,29 @@ test "new albums open from the first page, and leave with whoever signs out" {
     assert s.fresh == core.music.Fresh {}
 }
 
+test "the mixes come after the second sign-in, show once, and leave with it" {
+    let mix = core.music.Collection { uri: "spotify:playlist:m", title: "Daily Mix 1" }
+    let mixes = core.music.Mixes { made: [mix.clone()] }
+    let s = State { account: .SignedIn, now_ms: 1_000 }
+    // Late ones of someone who ended it.
+    receive(mut s, .Mixes(mixes.clone()))
+    assert s.mixes == core.music.Mixes {}
+    for _ in 0..2 { update(mut s, .Account(.JoinMixes)) }
+    assert s.outbox == [Effect.JoinMixes]
+    receive(mut s, .SignInPage { url: "page" })
+    receive(mut s, .Grant(.On))
+    assert s.outbox == [Effect.JoinMixes, Effect.OpenPage { url: "page" }, Effect.LoadMixes]
+    let played = core.music.Found { playlists: [mix.clone(), list("spotify:playlist:p")] }
+    receive(mut s, .Found { visit: s.visit, found: played })
+    receive(mut s, .Mixes(mixes))
+    assert [c.uri.clone() for c in s.playlists] == ["spotify:playlist:p"]
+    update(mut s, .Open { uri: mix.uri.clone() })
+    assert s.page == Page.List { list: mix }
+    update(mut s, .Account(.LeaveMixes))
+    receive(mut s, .Grant(.Off))
+    assert s.account is .SignedIn && s.mixes == core.music.Mixes {}
+}
+
 test "the sidebar shows one kind or all, and never nothing" {
     let s = State { account: .SignedIn }
     let uris = [core.music.LIKED.clone(), "spotify:playlist:a", "spotify:playlist:b",

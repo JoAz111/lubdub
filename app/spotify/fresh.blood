@@ -168,7 +168,8 @@ priv fn meet_all(d: Desk, shelf: app.shelf.Shelf, uris: Vec<str>) -> bool
 {
     let known = [c.uri.clone() for c in shelf.library()]
     known.append_move([c.uri.clone() for c in shelf.met()])
-    let new = [u.clone() for u in uris if !known.contains(u)]
+    let mixes = shelf.mixed().mixes
+    let new = [u.clone() for u in uris if !known.contains(u) && !mixes.has(u)]
     new.truncate(MEET_MAX)
     let any = false
     for uri in new {

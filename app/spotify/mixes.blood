@@ -1,0 +1,123 @@
+/// The playlists that Spotify makes for the listener, such as Discover Weekly and the daily mixes.
+///
+/// The Web API does not have them. Spotify's own apps get them from another server, which answers
+/// only to Spotify's own name. So this needs a second sign-in in the name of Spotify's desktop app,
+/// and no name of ours in the request. Spotify does not support that and may end it any day, so
+/// everything else works without it. What to ask for is from Spotifast (see NOTICE.md).
+namespace app.library
+
+pub const FIRST_PAGE: str = "https://api-partner.spotify.com/pathfinder/v2/query"
+/// The numbers of the two rows on Spotify's first page.
+priv const MADE_ROW: str = "0JQ5DAUnp4wcj0bCb3wh3S"
+priv const TOP_ROW: str = "0JQ5DAnM3wGh0gz1MXnu89"
+/// Spotify wants the empty fields too. It knows the question itself by its hash.
+priv const QUESTION: str = r#"{"operationName":"homeSection","variables":{
+"uri":"spotify:section:ROW","country":"","timeZone":"","sp_t":"","sectionItemsLimit":50,
+"sectionItemsOffset":0},"extensions":{"persistedQuery":{"version":1,"sha256Hash":
+"eb3fba2d388cf4fc4d696b1757a58584e9538a3b515ea742e9cc9465807340be"}}}"#
+
+priv const MINUTE_MS: u64 = 60_000
+/// Some of them change several times a day.
+priv const MIXES_FRESH_MS: u64 = 120 * MINUTE_MS
+/// When to try again after an error.
+priv const MIXES_AGAIN_MS: u64 = 30 * MINUTE_MS
+/// Longer than any break. A clock that was put back is no reason to wait for years.
+priv const MIXES_WAIT_MAX_MS: u64 = 25 * 60 * MINUTE_MS
+
+/// The session of the second sign-in.
+priv fn mixes_session() -> app.session.Session {
+    let s = app.session.Session.new(.Mixes)
+    s.id = .Some(core.account.ClientId.desktop())
+    s
+}
+
+/// Goes on with the second sign-in of the last time, if there was one.
+priv fn find_mixes(d: Desk) needs { Tools } {
+    let .Some(kept) = app.Vault.load(.Mixes) else { return }
+    d.mixes.with { mut s => s.resume(kept.clone()) }
+    post(.Grant(.On))
+}
+
+priv fn mixes_grant(d: Desk) -> core.account.Grant {
+    if d.mixes.with({ mut s => s.is_signed_in() }) { .On } else { .Off }
+}
+
+/// The second sign-in. Whatever goes wrong with it, the first one stays.
+priv fn join_mixes(d: Desk) needs { Tools } fails { core.account.Trouble } {
+    let kept = try browse(d, d.mixes, app.signin.Way.mixes())
+    post(.Grant(mixes_grant(d)))
+    match kept {
+        .Ok(saved) => if saved == .Some(false) { fail .NotSaved }
+        // The window would take this for the end of the first sign-in.
+        .Err(.Expired) => fail .Garbled
+        .Err(why) => fail why
+    }
+}
+
+/// Ends the second sign-in, and forgets what came with it. Says whether nothing is left.
+priv fn leave_mixes(d: Desk, shelf: app.shelf.Shelf) -> bool needs { Tools } {
+    let gone = d.mixes.with { mut s =>
+        s.forget()
+        shelf.keep_mixed(app.shelf.Mixed {})
+        // The system calls it an error to clear what is not there.
+        app.Vault.load(.Mixes).is_none() || app.Vault.clear(.Mixes)
+    }
+    post(.Grant(.Off))
+    gone
+}
+
+/// The saved ones at once, and then those of today, unless we asked a short time ago. Nobody waits
+/// for them, so an error only means that the saved ones stay.
+priv fn load_mixes(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
+    if mixes_grant(d) is .Off { return }
+    let now_ms = wall_ms()
+    let mixed = shelf.mixed()
+    post(.Mixes(mixed.mixes.clone()))
+    if now_ms < mixed.next_ms && mixed.next_ms - now_ms < MIXES_WAIT_MAX_MS { return }
+    // Saved first, so that a restart does not make us ask again at once.
+    keep_mixed(d, shelf, app.shelf.Mixed { next_ms: now_ms + MIXES_AGAIN_MS, ..mixed.clone() })
+    let answers = match try app.session.send(d.mixes, [question(MADE_ROW), question(TOP_ROW)]) {
+        .Ok(both) => both
+        .Err(why) => {
+            std.sys.Stdio.eprintln("lubdub: your mixes did not come: ${why.advice()}")
+            match why {
+                .Busy { minutes } => keep_mixed(d, shelf, app.shelf.Mixed {
+                    next_ms: now_ms + std.num.max(minutes * MINUTE_MS, MIXES_AGAIN_MS),
+                    ..mixed
+                })
+                // Spotify was not asked.
+                .Offline => keep_mixed(d, shelf, mixed)
+                _ => if mixes_grant(d) is .Off { let _ = leave_mixes(d, shelf) }
+            }
+            return
+        }
+    }
+    let (made, top) = (core.catalog.mixes(answers[0]), core.catalog.mixes(answers[1]))
+    // Spotify asks another question by now, or none. The saved ones stay for as long.
+    if made.is_none() && top.is_none() {
+        std.sys.Stdio.eprintln("lubdub: Spotify sent no mixes")
+        return
+    }
+    let mixes = core.music.Mixes {
+        made: made ?? mixed.mixes.made.clone(), top: top ?? mixed.mixes.top.clone(),
+    }
+    if keep_mixed(d, shelf, app.shelf.Mixed {
+        next_ms: now_ms + MIXES_FRESH_MS, mixes: mixes.clone(),
+    }) { post(.Mixes(mixes)) }
+}
+
+/// Says whether they were kept. Whoever left meanwhile leaves nothing behind.
+priv fn keep_mixed(d: Desk, shelf: app.shelf.Shelf, mixed: app.shelf.Mixed) -> bool
+    needs { Tools }
+{
+    d.mixes.with { mut s =>
+        if s.is_signed_in() { shelf.keep_mixed(mixed) }
+        s.is_signed_in()
+    }
+}
+
+priv fn question(row: str) -> app.Request {
+    app.Request {
+        url: FIRST_PAGE, method: .Post, body: QUESTION.replace("ROW", row), nameless: true,
+    }
+}

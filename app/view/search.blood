@@ -83,6 +83,11 @@ priv fn cards(
     card_lines(s, title, all, rows, width, mut v, mut places)
 }
 
+/// How many cards fit side by side.
+priv fn across(width: f32) -> u64 {
+    std.num.max(((width + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
+}
+
 /// `all` side by side, on at most `rows` lines that reach from edge to edge.
 priv fn card_lines(
     s: core.state.State,
@@ -93,7 +98,7 @@ priv fn card_lines(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    let across = std.num.max(((width + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
+    let across = across(width)
     let gap = if across == 1 { CARD_GAP } else {
         (width - across.to_f32() * CARD) / (across - 1).to_f32()
     }

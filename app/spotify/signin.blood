@@ -21,11 +21,33 @@ pub const SCOPES: [str; 12] = [
     "playlist-modify-public",
 ]
 
-/// One try. `verifier` proves later that the one who asked is the one who came back.
-pub struct Try { pub verifier: str, priv state: str }
+/// One of the two sign-ins: in whose name, for what, and where the browser comes back to.
+pub struct Way { pub id: core.account.ClientId, pub port: u16, path: str, scopes: str }
 
-pub fn Try.new() -> Try needs { std.sys.Random } fails { std.os.Errno } {
+/// With the listener's own Spotify app, for the library.
+pub fn Way.library(id: core.account.ClientId) -> Way {
+    Way {
+        id: id.clone(),
+        port: core.account.PORT,
+        path: "/callback",
+        scopes: std.text.join([s.clone() for s in SCOPES], " "),
+    }
+}
+
+/// In the name of Spotify's desktop app, for the playlists that Spotify makes. Spotify sends its
+/// browser back to this port and path, and to no other.
+pub fn Way.mixes() -> Way {
+    Way { id: core.account.ClientId.desktop(), port: 8_898, path: "/login", scopes: "streaming" }
+}
+
+pub fn Way.return_to(w: Way) -> str { "http://127.0.0.1:${w.port}${w.path}" }
+
+/// One try. `verifier` proves later that the one who asked is the one who came back.
+pub struct Try { pub way: Way, pub verifier: str, priv state: str }
+
+pub fn Try.new(move way: Way) -> Try needs { std.sys.Random } fails { std.os.Errno } {
     Try {
+        way,
         verifier: std.enc.base64_str(std.sys.Random.bytes(48)?, .UrlNoPad),
         state: std.enc.base64_str(std.sys.Random.bytes(24)?, .UrlNoPad),
     }
@@ -55,12 +77,12 @@ priv fn challenge(verifier: str) -> str {
 }
 
 /// The page where the listener says yes.
-pub fn Try.page(t: Try, id: core.account.ClientId) -> str {
+pub fn Try.page(t: Try) -> str {
     let query = fields([
-        ("client_id", id.text()),
+        ("client_id", t.way.id.text()),
         ("response_type", "code"),
-        ("redirect_uri", core.account.RETURN_TO),
-        ("scope", std.text.join([s.clone() for s in SCOPES], " ")),
+        ("redirect_uri", t.way.return_to()),
+        ("scope", t.way.scopes.clone()),
         ("state", t.state.clone()),
         ("code_challenge_method", "S256"),
         ("code_challenge", challenge(t.verifier)),
@@ -80,11 +102,11 @@ priv fn value(query: str, name: str) -> str {
     (try std.url.query_param(query, name)).ok() ?? ""
 }
 
-priv fn read_visit(head: str, state: str) -> Visit {
+priv fn read_visit(head: str, path: str, state: str) -> Visit {
     let words = head.split("\r\n")[0].split(" ")
     if words.len() != 3 || words[0] != "GET" { return .Stranger }
     let halves = std.text.splitn(words[1], "?", 2)
-    if halves.len() != 2 || halves[0] != "/callback" { return .Stranger }
+    if halves.len() != 2 || halves[0] != path { return .Stranger }
     let query = halves[1]
     if !std.crypto.ct_eq(value(query, "state"), state) { return .Stranger }
     if !value(query, "error").is_empty() { return .Denied }
@@ -128,8 +150,8 @@ priv fn Caller.answer(move c: Caller, status: str, words: str) needs { std.sys.N
 }
 
 /// Opens the door that the browser comes back to.
-pub fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    let at = std.sys.SocketAddr.localhost(core.account.PORT)
+pub fn listen(way: Way) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let at = std.sys.SocketAddr.localhost(way.port)
     let fd = std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 8 })?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
@@ -156,7 +178,7 @@ pub fn Try.wait(t: Try, door: std.os.Fd, stop: () -> bool) -> Option<str>
         }
         Vec.drain_with(std.mem.replace(mut callers, Vec.new_linear<Caller>())) { move c =>
             if end.is_some() || !c.is_done() { callers.push_linear(move c) } else {
-                match read_visit(c.got.to_str() ?? "", t.state) {
+                match read_visit(c.got.to_str() ?? "", t.way.path, t.state) {
                     .Stranger => c.answer("404 Not Found", "Nothing here.")
                     .Denied => {
                         c.answer("200 OK", "Cancelled. You can close this tab.")

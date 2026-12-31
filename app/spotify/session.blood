@@ -27,6 +27,8 @@ pub struct Break { pub kind: str, pub until_ms: u64 }
 /// Threads share one behind a lock. It is held while a token is renewed, so that the others wait
 /// for the new one: Spotify takes each refresh token only once.
 pub struct Session {
+    /// Under which name the refresh token is kept.
+    priv secret: app.Secret
     pub id: Option<core.account.ClientId> = .None
     priv access: str = ""
     priv refresh: str = ""
@@ -56,9 +58,9 @@ priv struct WireToken {
 /// The time of day. The time since the start stands still while the computer sleeps.
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
 
-pub fn Session.new() -> Session {
+pub fn Session.new(secret: app.Secret) -> Session {
     let every = ratelimit.Config.every(EVERY_NS, AT_ONCE) ?? ratelimit.Config.per_second(1, AT_ONCE)
-    Session { turns: ratelimit.Limiter.new(every) }
+    Session { secret, turns: ratelimit.Limiter.new(every) }
 }
 
 pub fn Session.resume(mut s: Session, move refresh: str) { s.refresh = refresh }
@@ -137,7 +139,7 @@ priv fn Session.fetch(mut s: Session, about: str) -> bool
             // Only this one ends the sign-in. Everything else may pass.
             "invalid_grant" => {
                 s.forget()
-                app.Vault.clear()
+                app.Vault.clear(s.secret)
                 fail .Expired
             }
             "invalid_client" => fail .UnknownApp
@@ -151,20 +153,19 @@ priv fn Session.fetch(mut s: Session, about: str) -> bool
     // Without a new one, the old one stays valid.
     let .Some(fresh) = token.refresh_token else { return true }
     s.refresh = fresh.clone()
-    app.Vault.save(fresh)
+    app.Vault.save(s.secret, fresh)
 }
 
 /// Turns what the browser brought into a sign-in. Says whether it could be kept.
-pub fn Session.redeem(mut s: Session, code: str, verifier: str) -> bool
+pub fn Session.redeem(mut s: Session, t: app.signin.Try, code: str) -> bool
     needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
 {
-    let .Some(id) = s.id else { fail .UnknownApp }
     s.fetch(app.signin.fields([
         ("grant_type", "authorization_code"),
         ("code", code.clone()),
-        ("redirect_uri", core.account.RETURN_TO),
-        ("client_id", id.text()),
-        ("code_verifier", verifier.clone()),
+        ("redirect_uri", t.way.return_to()),
+        ("client_id", t.way.id.text()),
+        ("code_verifier", t.verifier.clone()),
     ]))?
 }
 
@@ -267,7 +268,7 @@ pub fn call(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str
 }
 
 /// Sends `requests`. All have to succeed.
-priv fn send(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str>
+pub fn send(session: Mutex<Session>, move requests: Vec<app.Request>) -> Vec<str>
     needs { app.Vault, app.Web, std.sys.Clock } fails { core.account.Trouble }
 {
     let refused = ""

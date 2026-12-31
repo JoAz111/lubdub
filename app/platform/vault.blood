@@ -1,12 +1,20 @@
-/// Keeps the sign-in where the system keeps passwords.
+/// Keeps the sign-ins where the system keeps passwords.
 namespace app
+
+/// There are two sign-ins: one for the library, and one for the playlists that Spotify makes.
+@derive(Copy, Eq, Show) pub enum Secret { SignIn, Mixes }
+
+/// Under which name macOS keeps it, and under which one Linux does.
+priv fn Secret.names(s: Secret) -> (str, str) {
+    match s { .SignIn => ("sign-in", "lubdub"), .Mixes => ("mixes", "lubdub-mixes") }
+}
 
 pub shareable service Vault {
     /// `.None` when nothing was kept.
-    fn load() -> Option<str>
+    fn load(which: Secret) -> Option<str>
     /// Says whether it is safe now.
-    fn save(secret: str) -> bool
-    fn clear() -> bool
+    fn save(which: Secret, secret: str) -> bool
+    fn clear(which: Secret) -> bool
 }
 
 /// macOS knows an app without an Apple certificate by its exact bytes, and would ask for the
@@ -15,39 +23,42 @@ pub shareable service Vault {
 priv const SECURITY: str = "/usr/bin/security"
 
 pub layer Vault.System: Vault needs { std.sys.Process } {
-    fn load() -> Option<str> {
+    fn load(which: Secret) -> Option<str> {
+        let (mac, linux) = which.names()
         let c = match std.os.target() {
             .MacOs => app.platform.command(SECURITY, [
-                "find-generic-password", "-s", "lubdub", "-a", "sign-in", "-w",
+                "find-generic-password", "-s", "lubdub", "-a", mac, "-w",
             ])
-            .Linux => app.platform.command("secret-tool", ["lookup", "app", "lubdub"])
+            .Linux => app.platform.command("secret-tool", ["lookup", "app", linux])
             _ => return .None
         }
         let kept = said(app.platform.tell(c, ""))?.trim()
         if kept.is_empty() { .None } else { .Some(kept) }
     }
-    fn save(secret: str) -> bool {
+    fn save(which: Secret, secret: str) -> bool {
+        let (mac, linux) = which.names()
         match std.os.target() {
             // It reads the line from a pipe, because others can see the arguments of a program.
             .MacOs => {
                 let c = app.platform.command(SECURITY, ["-i"])
-                said(app.platform.tell(c, keychain_line(secret))).is_some()
+                said(app.platform.tell(c, keychain_line(mac, secret))).is_some()
             }
             .Linux => {
                 let c = app.platform.command("secret-tool", [
-                    "store", "--label=Lubdub", "app", "lubdub",
+                    "store", "--label=Lubdub", "app", linux,
                 ])
                 said(app.platform.tell(c, secret)).is_some()
             }
             _ => false
         }
     }
-    fn clear() -> bool {
+    fn clear(which: Secret) -> bool {
+        let (mac, linux) = which.names()
         let c = match std.os.target() {
             .MacOs => app.platform.command(SECURITY, [
-                "delete-generic-password", "-s", "lubdub", "-a", "sign-in",
+                "delete-generic-password", "-s", "lubdub", "-a", mac,
             ])
-            .Linux => app.platform.command("secret-tool", ["clear", "app", "lubdub"])
+            .Linux => app.platform.command("secret-tool", ["clear", "app", linux])
             _ => return true
         }
         said(app.platform.tell(c, "")).is_some()
@@ -61,8 +72,8 @@ priv fn said(out: Option<std.sys.Output>) -> Option<str> {
 }
 
 /// In hexadecimal, no letter of the secret means anything to `security`.
-priv fn keychain_line(secret: str) -> str {
+priv fn keychain_line(name: str, secret: str) -> str {
     let hex: Vec<u8> = []
     for b in std.bytes.of_str(secret) { hex.push_hex(b.to_u64(), 2, .Lower) }
-    "add-generic-password -U -s lubdub -a sign-in -X ${std.text.from_utf8(hex) ?? ""}\n"
+    "add-generic-password -U -s lubdub -a $name -X ${std.text.from_utf8(hex) ?? ""}\n"
 }

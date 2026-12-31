@@ -76,6 +76,28 @@ test "what was played last shows each list once, and the liked songs by their ow
     assert uris == ["spotify:album:b", "spotify:playlist:mine", core.music.LIKED]
 }
 
+test "a row of mixes keeps the playlists, without the DJ and without gaps" {
+    let json = r#"{"data":{"homeSections":{"sections":[{"sectionItems":{"totalCount":7,"items":[
+        null, {"content":null}, {"content":{"data":{"__typename":"NotFound"}}},
+        {"content":{"data":{"uri":"spotify:playlist:37i9dQZF1EYkqdzj48dyYq","name":"DJ"}}},
+        {"content":{"data":{"uri":"spotify:album:a","name":"Album"}}},
+        {"content":{"data":{"uri":"spotify:playlist:a","name":"Daily Mix 1",
+            "images":{"items":[{"sources":[{"url":"https://c/1","width":null}]}]},
+            "ownerV2":{"data":{"name":"Spotify"}}}}},
+        {"content":{"data":{"uri":"spotify:playlist:b","name":"Bare","images":null}}}]}}]}}}"#
+    let got = core.catalog.mixes(json) ?? []
+    assert [c.title.clone() for c in got] == ["Daily Mix 1", "Bare"]
+    assert got[0].art == "https://c/1" && got[0].poster == "https://c/1"
+    assert core.music.names(got[0].by) == "Spotify" && got[1].art.is_empty()
+    // An empty row is an answer, and an error is none.
+    let empty = r#"{"data":{"homeSections":{"sections":[]}}}"#
+    assert core.catalog.mixes(empty) == .Some([])
+    let error = r#"{"data":{"homeSections":{"__typename":"GenericError"}}}"#
+    for bad in ["", "[]", "{}", error, r#"{"errors":[{"message":"gone"}],"data":null}"#] {
+        assert core.catalog.mixes(bad).is_none()
+    }
+}
+
 test "nothing that arrives stops us" {
     verify.property(seed: 7, trials: 2_000) { mut t =>
         // A page cut short or with one byte changed.

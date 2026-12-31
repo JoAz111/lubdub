@@ -51,6 +51,8 @@ priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
     if find_in(s.albums, uri) is .Some(c) { return .Some(c) }
     if find_in(s.artists, uri) is .Some(c) { return .Some(c) }
     if find_in(s.playlists, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.mixes.made, uri) is .Some(c) { return .Some(c) }
+    if find_in(s.mixes.top, uri) is .Some(c) { return .Some(c) }
     if find_in(s.fresh.yours, uri) is .Some(c) { return .Some(c) }
     if find_in(s.fresh.all, uri) is .Some(c) { return .Some(c) }
     if s.player.track is .Some(t) && behind(t, uri) is .Some(c) { return .Some(c) }
@@ -140,6 +142,13 @@ priv fn ask_fresh(mut s: State) {
     if !(s.account is .SignedIn) || s.now_ms < s.fresh_by_ms { return }
     s.fresh_by_ms = s.now_ms.saturating_add(FRESH_MS)
     send(mut s, .LoadFresh)
+    if s.grant is .On { send(mut s, .LoadMixes) }
+}
+
+/// No playlist shows twice on the first page.
+priv fn part_mixes(mut s: State) {
+    if !(s.page is .Home) { return }
+    s.playlists = [c.clone() for c in s.playlists if !s.mixes.has(c.uri)]
 }
 
 priv fn set_query(mut s: State, move text: str) {
@@ -265,5 +274,6 @@ priv fn show(mut s: State, move found: core.music.Found) {
     s.albums = albums
     s.artists = artists
     s.playlists = playlists
+    part_mixes(mut s)
     add_tracks(mut s, 0, tracks, false)
 }

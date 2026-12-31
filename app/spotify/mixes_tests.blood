@@ -1,0 +1,114 @@
+/// The second sign-in and what it brings, against a Spotify that is only pretended.
+namespace app.library
+
+/// Of each time that mixes came: the addresses in both rows.
+priv fn mixes_in(news: Vec<core.state.News>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for n in news {
+        if n is .Mixes(m) {
+            let uris = [c.uri.clone() for c in m.made]
+            uris.append_move([c.uri.clone() for c in m.top])
+            out.push(uris)
+        }
+    }
+    out
+}
+
+priv fn both() -> Vec<str> { ["spotify:playlist:made", "spotify:playlist:top"] }
+
+/// A Lubdub that was signed in twice before.
+priv fn joined() -> Stage needs { Alone } {
+    let g = stage(1)
+    g.set { mut p => p.mixes_kept = "n1" }
+    let news = g.does([.FindAccount])
+    assert news == [core.state.News.Account(.SignedIn), .Grant(.On)]
+    g
+}
+
+/// How often Spotify's first page was asked since the last look.
+priv fn Stage.pages(g: Stage) -> u64 { g.asked().count({ a => a == FIRST_PAGE }) }
+
+test "without the second sign-in, nobody asks for mixes" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        assert g.does([.FindAccount, .Mixes]) == [core.state.News.Account(.SignedIn)]
+        assert g.asked().is_empty()
+    }
+}
+
+test "the mixes come once in two hours, also after a restart, and the saved ones at once" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        assert mixes_in(g.does([.Mixes])) == [[], both()]
+        assert g.pages() == 2
+        assert mixes_in(g.does([.Mixes, .FindAccount, .Mixes])) == [both(), both()]
+        assert g.pages() == 0
+        std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+        assert mixes_in(g.does([.Mixes])) == [both(), both()]
+        assert g.pages() == 2
+        // The new refresh token is the one that is kept, and the first sign-in has its own.
+        g.set { mut p => assert p.mixes_kept == "n3" && p.kept == "r1" }
+    }
+}
+
+test "whatever Spotify answers, the saved mixes stay, nobody is told and it is not asked again" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        let _ = g.does([.Mixes])
+        let gone = r#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#
+        for (status, body, wait_s, pause_s) in [
+            (403u64, "", 0u64, 1_800i64), (404, "", 0, 1_800), (200, gone, 0, 1_800),
+            (200, "<html>", 0, 1_800), (429, "", 25_320, 25_320),
+        ] {
+            std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+            g.set { mut p =>
+                p.first_page = .Some(app.Answer { status, body: body.clone(), wait_s })
+            }
+            let _ = g.asked()
+            let news = g.does([.Mixes])
+            assert mixes_in(news) == [both()] && news.len() == 1
+            assert g.pages() == 2
+            std.sys.Clock.sleep(std.time.seconds(pause_s - 60))
+            let _ = g.does([.Mixes])
+            assert g.pages() == 0
+        }
+        g.set { mut p => p.first_page = .None }
+        std.sys.Clock.sleep(std.time.seconds(180))
+        assert mixes_in(g.does([.Mixes])) == [both(), both()]
+    }
+}
+
+test "when Spotify ends the second sign-in, the first one stays" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        let _ = g.does([.Mixes])
+        std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+        g.set { mut p => p.mixes_valid = 9 }
+        let news = g.does([.Mixes, .Library])
+        assert news.contains(core.state.News.Grant(.Off))
+        assert !news.any({ n => n is .Trouble(_) | .Account(_) })
+        assert g.shelf.mixed() == app.shelf.Mixed {}
+        g.set { mut p => assert p.mixes_kept.is_empty() && !p.kept.is_empty() }
+    }
+}
+
+test "the mixes leave alone, or with whoever signs out" {
+    provide { Alone } {
+        for job in [Job.LeaveMixes, .SignOut] {
+            let g = joined()
+            defer g.end()
+            let _ = g.does([.Mixes])
+            let news = g.does([job.clone(), .Mixes])
+            assert news.contains(core.state.News.Grant(.Off))
+            assert mixes_in(news).is_empty() && !news.any({ n => n is .Trouble(_) })
+            assert g.shelf.mixed() == app.shelf.Mixed {}
+            g.set { mut p =>
+                assert p.mixes_kept.is_empty() && p.kept.is_empty() == (job is .SignOut)
+            }
+        }
+    }
+}

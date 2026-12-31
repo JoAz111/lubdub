@@ -28,6 +28,16 @@ priv fn flaws(move s: core.state.State, name: str) -> Vec<str> {
 test "every page is laid out well and can be read, in every size" {
     let (s, stage) = house()
     let all = flaws(s.clone(), "home")
+    assert s.grant is .On && s.mixes.top.len() > 6
+    core.state.update(mut s, .Unfold { row: .Top })
+    all.append_move(flaws(s.clone(), "all mixes"))
+    for grant in [core.account.Grant.Off, .Browser] {
+        let other = s.clone()
+        other.grant = grant
+        all.append_move(flaws(other.clone(), "home without mixes"))
+        core.state.update(mut other, .ShowSettings)
+        all.append_move(flaws(other, "settings without mixes"))
+    }
     core.state.update(mut s, .Sort { kind: .Album })
     all.append_move(flaws(s.clone(), "only albums"))
     core.state.update(mut s, .Sort { kind: .Album })

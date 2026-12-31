@@ -55,6 +55,8 @@ pub enum Msg {
     OpenSource
     /// How far back the favourites on the first page go.
     Since { range: Range }
+    /// Shows all of this row on the first page, or only its first line again.
+    Unfold { row: MixRow }
     /// Goes to the field for the search.
     Find
     SearchText { text: str }
@@ -78,6 +80,10 @@ pub enum AccountMsg {
     OpenAppsPage
     StopSignIn
     SignOut
+    /// The second sign-in, for the playlists that Spotify makes.
+    JoinMixes
+    StopMixes
+    LeaveMixes
 }
 
 /// What the outside is asked to do.
@@ -97,6 +103,12 @@ pub enum Effect {
     LoadLibrary
     /// What came out lately.
     LoadFresh
+    /// The playlists that Spotify makes for the listener.
+    LoadMixes
+    /// Starts the second sign-in, which these need.
+    JoinMixes
+    /// Ends it, and forgets them.
+    LeaveMixes
     /// `keep` saves the songs for the next start. Only for lists in the library.
     LoadTracks { visit: u64, list: core.music.Collection, keep: bool }
     /// What the listener played last, and most.
@@ -142,6 +154,8 @@ pub enum News {
     /// The lists of the listener. Of the `complete` kinds, nothing is missing.
     Library { items: Vec<core.music.Collection>, complete: Vec<core.music.Kind> }
     Fresh(core.music.Fresh)
+    Mixes(core.music.Mixes)
+    Grant(core.account.Grant)
     /// Every song that the listener likes.
     Likes { uris: Vec<str> }
     /// Spotify did what [[Effect.Keep]] asked for.
@@ -186,6 +200,9 @@ pub struct Sight {
 
 @derive(Copy, Eq, Show, std.Draw) pub enum Range { Month, HalfYear, Year }
 
+/// The two rows of [[State.mixes]].
+@derive(Copy, Eq, Show, std.Draw) pub enum MixRow { Made, Top }
+
 @derive(Eq, Show)
 pub enum Page {
     /// What the listener played last, and most.
@@ -221,6 +238,11 @@ pub struct State {
     /// What came out lately, and when to ask for it again.
     pub fresh: core.music.Fresh = core.music.Fresh {}
     pub fresh_by_ms: u64 = 0
+    /// The playlists that Spotify makes for the listener, and whether we may ask for them.
+    pub mixes: core.music.Mixes = core.music.Mixes {}
+    pub grant: core.account.Grant = .Off
+    /// Which row of them shows in full.
+    pub unfolded: Option<MixRow> = .None
     /// Changes on their way to Spotify, the oldest first.
     pub pledges: Vec<Pledge> = []
     pub menu: Option<Menu> = .None
@@ -241,7 +263,7 @@ pub struct State {
     /// The last searches, artists and first pages, the newest at the end.
     pub known: Vec<Known> = []
     /// What the open page shows besides [[tracks]]. On the first page, `albums` is whatever was
-    /// played last, and `playlists` are those that Spotify made.
+    /// played last, and `playlists` are those that Spotify made and that are not in [[mixes]].
     pub albums: Vec<core.music.Collection> = []
     pub artists: Vec<core.music.Collection> = []
     pub playlists: Vec<core.music.Collection> = []

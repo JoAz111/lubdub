@@ -12,6 +12,12 @@ test "the token goes into one line, whatever is in it" {
     assert text.contains(r#"data = "{\"a\":\"\\n\"}""#)
 }
 
+test "only a nameless request hides which program asks" {
+    let nameless = Request { url: "https://a", token: "t", nameless: true }
+    assert config([nameless]).contains("header = \"User-Agent:\"\n")
+    assert !config([Request { url: "https://a", token: "t" }]).contains("User-Agent")
+}
+
 test "answers are taken apart in order, and a missing one is no answer" {
     let got = read_answers("{\"a\":\n1}\u{1e}200 \n\u{1e}204 \nslow\u{1e}429 7\n", 4)
     let short = [(a.status, a.wait_s, a.body.clone()) for a in got]

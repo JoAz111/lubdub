@@ -1,0 +1,2 @@
+# One per line: rule path reason
+secret core/account.blood the client ID of Spotify's own desktop app, which is public

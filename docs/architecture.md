@@ -18,7 +18,7 @@ and hearts.
 - Use almost no processor time when nothing is moving.
 - Find out how good Blood is for a real app.
 
-**Not in version one:** lyrics, podcasts, equaliser and Spotify's Home recommendations.
+**Not in version one:** lyrics, podcasts and an equaliser.
 
 Only the Mac has been tried so far. Every check compiles our code for Linux and Windows too, but
 nobody has linked or opened it there. Blood calls its Windows support experimental, and eight of our
@@ -76,7 +76,7 @@ outside, and `tools/check` holds both to the rules in `CONTRIBUTING.md`.
 | `app.bell` | Wakes the window from another thread | Carry anything | Built |
 | `app/platform/` | What differs per system: folders, downloads, credentials, the media keys | Contain app logic | Started |
 | `app.Web` | A service: requests to Spotify through `curl` | Know what they mean | Built |
-| `app.Vault` | A service: the refresh token, in the system's own store | Hold anything else | Built, not on Windows |
+| `app.Vault` | A service: the two refresh tokens, in the system's own store | Hold anything else | Built, not on Windows |
 | `app.signin` | One sign-in, from Spotify's page back to us | Keep the token | Built |
 | `app.session` | Tokens, their renewal, turns, and breaks that Spotify wants | Know about lists | Built |
 | `app.library` | Playlists, albums, liked songs, search, artists, paging, starting a song | Decide what is playing | Built |
@@ -165,6 +165,13 @@ The Web API no longer has a list of new albums, and never lists Discover Weekly 
   not their songs. The last songs played, on any device, say which list they came from. A list that
   is not in the library is looked up once, and remembered in `lists/met.json`. A link pasted into
   the search opens its list too. Soloist can play them all.
+- **Made for you, and your top mixes** (`app/spotify/mixes.blood`) are the two rows of playlists on
+  Spotify's own first page. Only the server of Spotify's own apps has them. It takes a sign-in in
+  the name of Spotify's desktop app, and turns down any request that names another program. So this
+  is unofficial, off until the listener turns it on, and nothing else depends on it: it has its own
+  session, its own entry in the keychain and its own file, `lists/mixes.json`.
+- The two rows are asked for together, at most once in two hours, and half an hour after an error.
+  The file says when, so a restart changes nothing. Whatever comes back, the saved rows stay.
 
 ## Settings
 

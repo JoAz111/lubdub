@@ -79,6 +79,16 @@ pub fn receive(mut s: State, move news: News) {
             mark_pledges(mut s)
         }
         .Fresh(fresh) => if has_owner(s) { s.fresh = fresh }
+        .Mixes(mixes) => if has_owner(s) && s.grant is .On {
+            s.mixes = mixes
+            part_mixes(mut s)
+        }
+        .Grant(grant) => {
+            s.grant = grant
+            if !(grant is .On) { s.mixes = core.music.Mixes {} } else if s.account is .SignedIn {
+                send(mut s, .LoadMixes)
+            }
+        }
         .Likes { uris } => if has_owner(s) {
             let all = std.Set.with_capacity<str>(uris.len())
             for uri in uris { all.insert(uri.clone()) }
@@ -108,7 +118,9 @@ pub fn receive(mut s: State, move news: News) {
         .NoCover { art, gone } => s.covers.lose(art, gone, s.now_ms)
         .Account(account) => set_account(mut s, account)
         // Stopped meanwhile: nobody waits for the page.
-        .SignInPage { url } => if s.account is .Browser { send(mut s, .OpenPage { url }) }
+        .SignInPage { url } => if s.account is .Browser || s.grant is .Browser {
+            send(mut s, .OpenPage { url })
+        }
         .Trouble(why) => {
             if why is .Expired { set_account(mut s, .SignedOut) }
             s.trouble = .Some(why)

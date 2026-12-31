@@ -32,7 +32,7 @@ lossless.
 ## What it does
 
 - **Your library:** playlists, albums, liked songs and the artists you follow
-- **Home:** what you played last, and what you play most
+- **Home:** what you played last and play most, what is new, and the mixes that Spotify makes for you
 - **Search:** songs, artists, albums and playlists
 - **Hearts:** like a song, save an album, follow an artist
 - **On a Mac:** the media keys, and the player in the menu bar
@@ -62,6 +62,11 @@ You need Spotify Premium and your own
 4. To see your library, make your own free
    [Spotify app](https://developer.spotify.com/dashboard). Lubdub shows you how.
 
+**Want your daily mixes and Discover Weekly on Home?** Turn them on in the settings. Spotify offers
+no official way to get these playlists, so Lubdub asks the server that Spotify's own apps use. For
+that you sign in once more, on a page of Spotify's that names its desktop app. Spotify may end this
+any day, and it is not what its terms have in mind. Everything else works without it.
+
 **Only want to look?** This needs no account, and makes no sound:
 
 ```sh
@@ -83,8 +88,8 @@ blood run --release app.main -- --demo
 
 ## Your data
 
-Lubdub has no server and collects nothing. It talks to Spotify, and to nobody else. Your sign-in
-stays in the Mac's keychain, and signing out deletes it together with the saved lists.
+Lubdub has no server and collects nothing. It talks to Spotify, and to nobody else. Your sign-ins
+stay in the Mac's keychain, and signing out deletes them together with the saved lists.
 
 Soloist belongs to Spotify and is not part of this repository. Lubdub downloads it from Spotify to
 your computer.

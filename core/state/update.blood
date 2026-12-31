@@ -125,6 +125,8 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.known = []
     s.fresh = core.music.Fresh {}
     s.fresh_by_ms = 0
+    s.mixes = core.music.Mixes {}
+    s.unfolded = .None
     s.run = Run {}
     turn_to(mut s, .Home)
     s.history = []
@@ -159,6 +161,13 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
             send(mut s, .SignOut)
             s.covers.forget()
         }
+        .JoinMixes => if s.account is .SignedIn && s.grant is .Off {
+            s.trouble = .None
+            s.grant = .Browser
+            send(mut s, .JoinMixes)
+        }
+        .StopMixes => if s.grant is .Browser { send(mut s, .StopSignIn) }
+        .LeaveMixes => if s.grant is .On { send(mut s, .LeaveMixes) }
     }
 }
 
@@ -180,6 +189,10 @@ priv fn set_volume(mut s: State, percent: core.player.Percent) {
     // A drag sends many. Only the last one that has not left yet counts.
     s.outbox.retain { e => !(e is .Soloist(.Volume { .. })) }
     press(mut s, .Volume { percent })
+}
+
+priv fn unfold(mut s: State, row: MixRow) {
+    s.unfolded = if s.unfolded == .Some(row) { .None } else { .Some(row) }
 }
 
 /// Shows the change at once. Soloist's next event confirms or corrects it.
@@ -240,6 +253,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Choose { choice } => choose(mut s, choice)
         .OpenSource => send(mut s, .OpenPage { url: core.settings.SOURCE.clone() })
         .Since { range } => since(mut s, range)
+        .Unfold { row } => unfold(mut s, row)
         .Find => show_search(mut s)
         .SearchText { text } => set_query(mut s, text)
         .Search => search(mut s)

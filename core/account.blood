@@ -19,6 +19,10 @@ pub enum Account {
     SignedIn
 }
 
+/// The second sign-in, for the playlists that Spotify makes for the listener. The library works
+/// without it.
+@derive(Copy, Eq, Show, std.Draw) pub enum Grant { Off, Browser, On }
+
 /// Why something with the account or the library did not work.
 @derive(Copy, Eq, Show, std.Draw)
 pub enum Trouble {
@@ -30,7 +34,7 @@ pub enum Trouble {
     Denied
     TimedOut
     /// Another program listens where the browser comes back.
-    PortTaken
+    PortTaken { port: u16 }
     UnknownApp
     NoBrowser
     NotSaved
@@ -58,7 +62,7 @@ pub fn Trouble.advice(t: Trouble) -> str {
         .Expired => "Spotify ended the sign-in. Sign in again."
         .Denied => "The sign-in was cancelled in the browser."
         .TimedOut => "Nobody came back from the browser. Try again."
-        .PortTaken => "Another program is using port $PORT. Close it and try again."
+        .PortTaken { port } => "Another program is using port $port. Close it and try again."
         .UnknownApp => "Spotify does not know this client ID. Check it."
         .NoBrowser => "Your browser did not open."
         .NotSaved => "The sign-in could not be saved. You will have to sign in again next time."
@@ -88,5 +92,8 @@ pub fn ClientId.read(pasted: str) -> Option<ClientId> {
     }
     .Some(ClientId { text })
 }
+
+/// Spotify's desktop app, as every player knows it that is not Spotify's own. It is no secret.
+pub fn ClientId.desktop() -> ClientId { ClientId { text: "65b708073fc0480ea92a077233ca87bd" } }
 
 pub fn ClientId.text(id: ClientId) -> str { id.text.clone() }

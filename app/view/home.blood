@@ -44,6 +44,51 @@ priv fn quiet_button(
     v.button_styled(key, label, st, move msg)
 }
 
+/// One of the two rows of playlists that Spotify made for the listener. It shows all of them on
+/// request.
+priv fn mixes(
+    s: core.state.State,
+    row: core.state.MixRow,
+    all: Vec<core.music.Collection>,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    if all.is_empty() { return }
+    let (key, title) = match row {
+        .Made => ("made", "Made for you")
+        .Top => ("mixes", "Your top mixes")
+    }
+    let is_open = s.unfolded == .Some(row)
+    v.col(key, ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                heading(mut v, "h", title, width - 100.0)
+            }
+            if all.len() > across(width) {
+                v.row("more", ui.Box { w: .Hug, h: .Fixed(HEADING_H), align: .Center }) { mut v =>
+                    let label = if is_open { "Show less" } else { "Show all" }
+                    quiet_button(mut v, "b", label, app.look.FAINT, .Unfold { row })
+                }
+            }
+        }
+        card_lines(s, "cards", all, if is_open { all.len() } else { 1 }, width, mut v, mut places)
+    }
+}
+
+/// Says that there could be more here. The settings explain what it takes.
+priv fn mixes_hint(width: f32, mut v: ui.View<core.state.Msg>) {
+    v.spacer("mixes-gap", .Fill, .Fixed(app.look.GAP))
+    v.row("mixes", ui.Box { w: .Fixed(width), h: .Fixed(HEADING_H), align: .Center }) { mut v =>
+        v.row("t", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let f = font(app.look.BODY)
+            line(mut v, "t", "Your daily mixes and Discover Weekly can be here too.",
+                width - 120.0, f, app.look.MUTED)
+        }
+        quiet_button(mut v, "b", "Set up", app.look.INK, .ShowSettings)
+    }
+}
+
 /// Whether this page needs a permission, and not only a heart that was pressed on it.
 priv fn is_forbidden(s: core.state.State) -> bool {
     s.trouble is .Some(.Permission) && !(s.load is .Ready)
@@ -98,6 +143,10 @@ priv fn home_page(
         // A short time may be empty when a longer one is not.
         if s.load is .Ready {
             let one: Option<core.music.Group> = .None
+            if s.grant is .On {
+                mixes(s, .Made, s.mixes.made, width, mut v, mut places)
+                mixes(s, .Top, s.mixes.top, width, mut v, mut places)
+            } else { mixes_hint(width, mut v) }
             cards(s, NEW_FROM_YOURS, s.fresh.yours, one, 1, width, mut v, mut places)
             cards(s, "From Spotify", s.playlists, one, 1, width, mut v, mut places)
             v.spacer("gap", .Fill, .Fixed(app.look.GAP))

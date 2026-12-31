@@ -81,10 +81,28 @@ priv fn account_settings(s: core.state.State, width: f32, mut v: ui.View<core.st
         }
         word_button(mut v, "go", label, false, .Account(msg))
     }
+    if s.account is .SignedIn { mixes_setting(s, width, mut v) }
     setting(mut v, "id", "Client ID", "Your own Spotify app, which reads your library.", width,
         140.0) { mut v => word_button(mut v, "go", "Replace", false, .Account(.ChangeId)) }
     setting(mut v, "key", "Soloist key", "Lets Spotify's player make the sound.", width, 140.0) {
         mut v => word_button(mut v, "go", "Replace", false, .ChangeKey)
+    }
+}
+
+/// Nobody has to have them: Spotify offers no way for this, and may end it any day.
+priv fn mixes_setting(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>) {
+    let (about, label) = match s.grant {
+        .Off => ("Unofficial. The second sign-in names Spotify's desktop app.", "Connect")
+        .Browser => ("Go on in your browser.", "Cancel")
+        .On => ("Made for you, on Home. Unofficial, so Spotify may end it.", "Remove")
+    }
+    setting(mut v, "mixes", "Your Spotify mixes", about, width, 140.0) { mut v =>
+        let msg: core.state.AccountMsg = match s.grant {
+            .Off => .JoinMixes
+            .Browser => .StopMixes
+            .On => .LeaveMixes
+        }
+        word_button(mut v, "go", label, false, .Account(msg))
     }
 }
 

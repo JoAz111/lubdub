@@ -39,6 +39,11 @@ priv struct Pretended {
     met: Vec<Mood> = []
     heard: Vec<core.state.News> = []
     kept: str = ""
+    /// The refresh token of the second sign-in, and the number of its access token that counts.
+    mixes_kept: str = ""
+    mixes_valid: u64 = 1
+    /// What Spotify's own first page answers instead of its rows.
+    first_page: Option<app.Answer> = .None
 }
 
 priv fn rows(name: str, from: u64, size: u64, total: u64) -> str {
@@ -77,9 +82,39 @@ priv const FOUND: str = r#"{"tracks":{"items":[
     {"uri":"spotify:track:2","name":"Ada","artists":[{"name":"Someone"}]}]},
     "artists":{"items":[{"uri":"spotify:artist:a","name":"Ada"}]}}"#
 
+/// A row of Spotify's own first page, with one playlist in it.
+priv fn row(id: str) -> str {
+    let card = "{\"uri\":\"spotify:playlist:$id\",\"name\":\"Mix $id\"}"
+    let items = "{\"items\":[{\"content\":{\"data\":$card}}]}"
+    "{\"data\":{\"homeSections\":{\"sections\":[{\"sectionItems\":$items}]}}}"
+}
+
+/// The server of Spotify's own apps, which knows only the second sign-in.
+priv fn Pretended.first_page(mut p: Pretended, r: app.Request) -> app.Answer {
+    if !r.nameless { return app.Answer { status: 403 } }
+    if r.token != "m${p.mixes_valid}" { return app.Answer { status: 401 } }
+    if p.first_page is .Some(other) {
+        return app.Answer { status: other.status, body: other.body.clone(), wait_s: other.wait_s }
+    }
+    app.Answer { status: 200, body: row(if r.body.contains(MADE_ROW) { "made" } else { "top" }) }
+}
+
+priv fn Pretended.mixes_token(mut p: Pretended, r: app.Request) -> app.Answer {
+    let before = "refresh_token=n${p.mixes_valid}&"
+    if !r.body.contains(before) && !r.body.contains("code=yes") {
+        return app.Answer { status: 400, body: r#"{"error":"invalid_grant"}"# }
+    }
+    p.mixes_valid += 1
+    let n = p.mixes_valid
+    let token = "\"access_token\":\"m$n\",\"refresh_token\":\"n$n\""
+    app.Answer { status: 200, body: "{$token,\"expires_in\":3600}" }
+}
+
 priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     let path = r.url.replace(app.session.API, "")
     p.asked.push(path.clone())
+    if r.url == FIRST_PAGE { return p.first_page(r) }
+    if r.body.contains(core.account.ClientId.desktop().text()) { return p.mixes_token(r) }
     if path.contains("/api/token") {
         p.renewals += 1
         p.valid += 1
@@ -214,17 +249,30 @@ priv layer app.Mail.Fake(all: Shared<Mutex<Pretended>>): app.Mail {
 }
 
 priv layer app.Vault.Fake(all: Shared<Mutex<Pretended>>): app.Vault {
-    fn load() -> Option<str> {
-        let kept = all.with_mutex { mut p => p.kept.clone() }
+    fn load(which: app.Secret) -> Option<str> {
+        let kept = all.with_mutex { mut p =>
+            match which { .SignIn => p.kept.clone(), .Mixes => p.mixes_kept.clone() }
+        }
         if kept.is_empty() { .None } else { .Some(kept) }
     }
-    fn save(secret: str) -> bool {
-        all.with_mutex { mut p => p.kept = secret.clone() }
+    fn save(which: app.Secret, secret: str) -> bool {
+        all.with_mutex { mut p =>
+            match which {
+                .SignIn => p.kept = secret.clone()
+                .Mixes => p.mixes_kept = secret.clone()
+            }
+        }
         true
     }
-    fn clear() -> bool {
-        all.with_mutex { mut p => p.kept = "" }
-        true
+    // As the system does, it fails when there is nothing to clear.
+    fn clear(which: app.Secret) -> bool {
+        let was = all.with_mutex { mut p =>
+            match which {
+                .SignIn => std.mem.take(mut p.kept)
+                .Mixes => std.mem.take(mut p.mixes_kept)
+            }
+        }
+        !was.is_empty()
     }
 }
 
@@ -250,7 +298,7 @@ priv fn does(
 }
 
 /// A Lubdub that was signed in before, with a Spotify that has `songs` in each list.
-priv struct Stage { all: Shared<Mutex<Pretended>>, desk: Desk, shelf: app.shelf.Shelf }
+pub struct Stage { all: Shared<Mutex<Pretended>>, desk: Desk, shelf: app.shelf.Shelf }
 
 /// A computer whose files and clock are only pretended.
 priv bundle Alone = {
@@ -271,25 +319,25 @@ priv fn stage(songs: u64) -> Stage needs { Alone } {
     }
 }
 
-priv fn Stage.end(move g: Stage) {
+pub fn Stage.end(move g: Stage) {
     let Stage { all, desk, .. } = move g
     desk.release()
     Shared.release_mutex(move all)
 }
 
-priv fn Stage.does(g: Stage, move jobs: Vec<Job>) -> Vec<core.state.News>
+pub fn Stage.does(g: Stage, move jobs: Vec<Job>) -> Vec<core.state.News>
     needs { Alone }
 {
     does(g.all, g.desk, g.shelf, move jobs)
 }
 
-priv fn Stage.set(g: Stage, change: |mut Pretended| -> ()) { g.all.with_mutex(change) }
+pub fn Stage.set(g: Stage, change: |mut Pretended| -> ()) { g.all.with_mutex(change) }
 
 /// Long enough for the library to be asked for again.
 priv fn later() needs { Alone } { std.sys.Clock.sleep(std.time.seconds(11 * 60)) }
 
 /// The requests since the last look.
-priv fn Stage.asked(g: Stage) -> Vec<str> {
+pub fn Stage.asked(g: Stage) -> Vec<str> {
     g.all.with_mutex { mut p => std.mem.take(mut p.asked) }
 }
 
@@ -381,7 +429,7 @@ test "signing out leaves nothing of the account on this computer" {
         defer g.end()
         let tracks = Job.Tracks { visit: 1, list: list("v1"), keep: true }
         let _ = g.does([.FindAccount, .Library, tracks])
-        assert g.does([.SignOut]) == [core.state.News.Account(.SignedOut)]
+        assert g.does([.SignOut]) == [core.state.News.Grant(.Off), .Account(.SignedOut)]
         g.set { mut p => assert p.kept.is_empty() }
         assert g.shelf.library().is_empty() && g.shelf.tracks(list("").uri).is_none()
         // Their app is not the account. It saves them the setup.
@@ -755,6 +803,7 @@ priv fn job_of(effect: core.state.Effect) -> Option<Job> {
         .FindAccount => .Some(.FindAccount)
         .LoadLibrary => .Some(.Library)
         .LoadFresh => .Some(.Fresh)
+        .LoadMixes => .Some(.Mixes)
         .LoadTracks { visit, list, keep } => .Some(.Tracks { visit, list: list.clone(), keep })
         .LoadHome { visit, range } => .Some(.Home { visit, range })
         .LoadArtist { visit, artist } => .Some(.Artist { visit, artist: artist.clone() })

@@ -11,6 +11,9 @@ pub enum Job {
     SignOut
     Library
     Fresh
+    Mixes
+    JoinMixes
+    LeaveMixes
     Tracks { visit: u64, list: core.music.Collection, keep: bool }
     Home { visit: u64, range: core.state.Range }
     Artist { visit: u64, artist: core.music.Collection }
@@ -26,8 +29,9 @@ pub enum Job {
 pub fn Job.lane(j: Job) -> Lane {
     match j {
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library => .Account
-        // It takes its time, and must not stand in the way.
-        .Fresh => .Later
+        .JoinMixes | .LeaveMixes => .Account
+        // They take their time, and must not stand in the way.
+        .Fresh | .Mixes => .Later
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
     }
@@ -40,6 +44,7 @@ priv fn Job.visit(j: Job) -> Option<u64> {
         .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .None
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .None
+        .Mixes | .JoinMixes | .LeaveMixes => .None
     }
 }
 
@@ -77,6 +82,8 @@ pub struct Desk {
     priv presses: std.sync.Channel<Job>
     priv later: std.sync.Channel<Job>
     priv session: Mutex<app.session.Session>
+    /// The second sign-in, which only `mixes.blood` uses.
+    priv mixes: Mutex<app.session.Session>
     priv changes: Mutex<Changes>
 }
 
@@ -86,7 +93,8 @@ pub fn Desk.open() -> Desk {
         tracks: std.sync.Channel.new(JOBS_MAX),
         presses: std.sync.Channel.new(JOBS_MAX),
         later: std.sync.Channel.new(JOBS_MAX),
-        session: Mutex.new(app.session.Session.new()),
+        session: Mutex.new(app.session.Session.new(.SignIn)),
+        mixes: Mutex.new(mixes_session()),
         changes: Mutex.new(Changes {}),
     }
 }
@@ -112,12 +120,13 @@ pub fn Desk.shut(d: Desk) {
 }
 
 pub fn Desk.release(move d: Desk) {
-    let Desk { account, tracks, presses, later, session, changes } = move d
+    let Desk { account, tracks, presses, later, session, mixes, changes } = move d
     std.sync.Channel.release(move account)
     std.sync.Channel.release(move tracks)
     std.sync.Channel.release(move presses)
     std.sync.Channel.release(move later)
     let _ = Mutex.into_inner(move session)
+    let _ = Mutex.into_inner(move mixes)
     let _ = Mutex.into_inner(move changes)
 }
 
@@ -206,7 +215,8 @@ priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .SignOut => {
             d.session.with { mut s => s.forget() }
             let lists_gone = shelf.clear()
-            let gone = app.Vault.clear() && lists_gone
+            let mixes_gone = leave_mixes(d, shelf)
+            let gone = app.Vault.clear(.SignIn) && lists_gone && mixes_gone
             post(.Account(.SignedOut))
             if !gone { fail .NotForgotten }
         }
@@ -223,6 +233,9 @@ priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .Fresh => load_fresh(d, shelf) catch { why =>
             std.sys.Stdio.eprintln("lubdub: what is new did not come: ${why.advice()}")
         }
+        .Mixes => load_mixes(d, shelf)
+        .JoinMixes => join_mixes(d)?
+        .LeaveMixes => if !leave_mixes(d, shelf) { fail .NotForgotten }
         .Tracks { visit, list, keep } => load_tracks(d, shelf, .Some(visit), list, keep)?
         // Only the newest search counts, and this one is older.
         .Search { visit, text } => if !d.is_wanted_elsewhere(.Tracks) { search(d, visit, text)? }
@@ -246,7 +259,7 @@ priv fn find_account(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
         post(.Account(.NeedsId))
         return
     }
-    let kept = app.Vault.load()
+    let kept = app.Vault.load(.SignIn)
     let known = kept.is_some()
     let breaks = shelf.breaks()
     let answers = shelf.answers()
@@ -257,6 +270,7 @@ priv fn find_account(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
         s.resume(kept ?? "")
     }
     post(.Account(if known { .SignedIn } else { .SignedOut }))
+    find_mixes(d)
 }
 
 priv fn sign_in(d: Desk, shelf: app.shelf.Shelf, move id: Option<core.account.ClientId>)
@@ -275,7 +289,8 @@ priv fn sign_in(d: Desk, shelf: app.shelf.Shelf, move id: Option<core.account.Cl
     }
     // They may allow more than the last time, so the library is asked for again.
     shelf.keep_looked(0)
-    let kept = try { browse(d)? } catch { why => {
+    let .Some(own) = d.session.with({ mut s => s.id.clone() }) else { fail .UnknownApp }
+    let kept = try { browse(d, d.session, .library(own))? } catch { why => {
         post(.Account(before(d)))
         fail why
     } }
@@ -291,15 +306,18 @@ priv fn before(d: Desk) -> core.account.Account {
 
 /// Sends the listener to Spotify's page and waits for them. Says whether the sign-in could be kept.
 /// `.None` when they stopped it.
-priv fn browse(d: Desk) -> Option<bool> needs { Tools } fails { core.account.Trouble } {
-    let .Some(id) = d.session.with({ mut s => s.id.clone() }) else { fail .UnknownApp }
-    let t = app.signin.Try.new() catch { std.os.Errno { .. } => fail .NoBrowser }
-    let door = app.signin.listen() catch { std.sys.IoError { .. } => fail .PortTaken }
+priv fn browse(d: Desk, session: Mutex<app.session.Session>, move way: app.signin.Way)
+    -> Option<bool> needs { Tools } fails { core.account.Trouble }
+{
+    let t = app.signin.Try.new(way) catch { std.os.Errno { .. } => fail .NoBrowser }
+    let door = app.signin.listen(t.way) catch {
+        std.sys.IoError { .. } => fail .PortTaken { port: t.way.port }
+    }
     defer std.sys.Net.close_quiet(move door)
-    post(.SignInPage { url: t.page(id) })
+    post(.SignInPage { url: t.page() })
     let .Some(code) = t.wait(door, { => d.is_wanted_elsewhere(.Account) })? else { return .None }
-    let kept: Result<bool, core.account.Trouble> = d.session.with { mut s =>
-        try s.redeem(code, t.verifier)
+    let kept: Result<bool, core.account.Trouble> = session.with { mut s =>
+        try s.redeem(t, code)
     }
     .Some(kept?)
 }
@@ -583,6 +601,9 @@ priv fn home_of(shelf: app.shelf.Shelf, got: Vec<str>) -> core.music.Found
     needs { std.sys.Fs } fails { core.account.Trouble }
 {
     let mine = shelf.library()
+    let mixes = shelf.mixed().mixes
+    mine.append_move(mixes.made)
+    mine.append_move(mixes.top)
     mine.append_move([c.clone() for c in shelf.met() if !c.title.is_empty()])
     let played = try core.catalog.recent(got[0], mine)
     let songs = try core.catalog.top_songs(got[2])

@@ -1,7 +1,7 @@
 namespace app.signin
 
 priv fn visit(target: str) -> Visit {
-    read_visit("GET $target HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "ours")
+    read_visit("GET $target HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "/callback", "ours")
 }
 
 test "only Spotify's answer to our own question counts" {
@@ -11,7 +11,26 @@ test "only Spotify's answer to our own question counts" {
         "/callback?code=abc", "/callback?code=abc&state=theirs", "/callback?state=ours",
         "/other?code=abc&state=ours", "/favicon.ico", "/", "",
     ] { assert visit(other) == .Stranger }
-    assert read_visit("POST /callback?code=a&state=ours HTTP/1.1", "ours") == .Stranger
+    assert read_visit("POST /callback?code=a&state=ours HTTP/1.1", "/callback", "ours") == .Stranger
+}
+
+test "each sign-in says who asks, and comes back to its own door" {
+    let digits = "0123456789abcdef"
+    let .Some(theirs) = core.account.ClientId.read("$digits$digits") else {
+        assert false
+        return
+    }
+    let ways = [Way.library(theirs), Way.mixes()]
+    // The listener entered this one in their Spotify app.
+    assert ways[0].return_to() == core.account.RETURN_TO
+    for way in ways {
+        provide { std.sys.Random.Fixed } {
+            let page = (Try.new(way.clone())?).page()
+            assert page.contains("client_id=${way.id.text()}&")
+            assert page.contains("redirect_uri=${escaped(way.return_to())}&")
+        }
+    }
+    assert ways[0].port != ways[1].port && ways[0].id != ways[1].id
 }
 
 test "the challenge is the one from the standard" {

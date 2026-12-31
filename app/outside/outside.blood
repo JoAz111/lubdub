@@ -59,6 +59,9 @@ pub layer Outside.Live(
             }
             .LoadLibrary => library.tell(.Library)
             .LoadFresh => library.tell(.Fresh)
+            .LoadMixes => library.tell(.Mixes)
+            .JoinMixes => library.tell(.JoinMixes)
+            .LeaveMixes => library.tell(.LeaveMixes)
             .LoadTracks { visit, list, keep } => library.tell(.Tracks { visit, list, keep })
             .LoadHome { visit, range } => library.tell(.Home { visit, range })
             .LoadArtist { visit, artist } => library.tell(.Artist { visit, artist })

@@ -19,6 +19,10 @@ pub struct News {
     pub artists: Option<Vec<Asked>>
 }
 
+/// The playlists that Spotify made for the listener, and when to ask for them again.
+@derive(std.Json, Eq)
+pub struct Mixed { pub next_ms: u64 = 0, pub mixes: core.music.Mixes = core.music.Mixes {} }
+
 /// `.None` when the system did not say where files are kept.
 pub struct Shelf { priv at: Option<str> }
 
@@ -107,6 +111,15 @@ pub fn Shelf.news(s: Shelf) -> Option<News> needs { std.sys.Fs } {
 
 pub fn Shelf.keep_news(s: Shelf, news: News) needs { std.sys.Fs, std.sys.Stdio } {
     s.write("lists/news.json", std.json.encode(news))
+}
+
+pub fn Shelf.mixed(s: Shelf) -> Mixed needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return Mixed {} }
+    read<Mixed>("$at/lists/mixes.json") ?? Mixed {}
+}
+
+pub fn Shelf.keep_mixed(s: Shelf, mixed: Mixed) needs { std.sys.Fs, std.sys.Stdio } {
+    s.write("lists/mixes.json", std.json.encode(mixed))
 }
 
 /// Where the answers of the Web API go. They leave with the lists.

@@ -189,6 +189,19 @@ pub struct Fresh {
     pub all: Vec<Collection> = []
 }
 
+/// The playlists that Spotify makes for one listener, in the two rows of its own first page.
+@derive(Eq, Show, std.Draw, std.Json)
+pub struct Mixes {
+    /// Such as Discover Weekly and the daily mixes.
+    pub made: Vec<Collection> = []
+    /// By artist, by genre and by decade.
+    pub top: Vec<Collection> = []
+}
+
+pub fn Mixes.has(m: Mixes, uri: str) -> bool {
+    m.made.any({ c => c.uri == uri }) || m.top.any({ c => c.uri == uri })
+}
+
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// `m:ss`, or `h:mm:ss` from an hour up.

@@ -292,6 +292,73 @@ pub fn found(json: str) -> core.music.Found fails { std.json.Bad } {
     out
 }
 
+@derive(std.Json) priv struct WireSources { sources: Option<Vec<WireImage>> }
+@derive(std.Json) priv struct WireImages { items: Option<Vec<WireSources>> }
+@derive(std.Json) priv struct WireOwner { data: Option<WireName> }
+@derive(std.Json)
+priv struct WireCard {
+    uri: Option<str>
+    name: Option<str>
+    images: Option<WireImages>
+    @std.Json(rename: "ownerV2")
+    owner: Option<WireOwner>
+}
+@derive(std.Json) priv struct WireContent { data: Option<WireCard> }
+@derive(std.Json) priv struct WireItem { content: Option<WireContent> }
+@derive(std.Json) priv struct WireItems { items: Option<Vec<Option<WireItem>>> }
+@derive(std.Json)
+priv struct WireSection {
+    @std.Json(rename: "sectionItems")
+    items: Option<WireItems>
+}
+@derive(std.Json) priv struct WireSections { sections: Option<Vec<WireSection>> }
+@derive(std.Json)
+priv struct WireHome {
+    @std.Json(rename: "homeSections")
+    home: Option<WireSections>
+}
+@derive(std.Json) priv struct WireHomeAnswer { data: Option<WireHome> }
+
+/// Spotify's talking DJ. It is no list of songs.
+priv const DJ: str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"
+/// More than Spotify shows in one row.
+priv const MIXES_MAX: u64 = 50
+
+/// The playlists in one row of Spotify's own first page. `.None` when it did not send the row.
+pub fn mixes(json: str) -> Option<Vec<core.music.Collection>> {
+    let wire = (try std.json.decode<WireHomeAnswer>(json)).ok()?
+    let out: Vec<core.music.Collection> = []
+    for section in wire.data?.home?.sections? {
+        let .Some(row) = section.items else { continue }
+        for item in row.items ?? [] {
+            if out.len() == MIXES_MAX { break }
+            if item is .Some(i) && i.content is .Some(c) && c.data is .Some(card)
+                && mix_of(card) is .Some(mix)
+            { out.push(mix) }
+        }
+    }
+    .Some(out)
+}
+
+priv fn owner_of(card: WireCard) -> Option<str> { card.owner?.data?.name.clone() }
+
+/// `.None` for anything but a playlist with a name.
+priv fn mix_of(card: WireCard) -> Option<core.music.Collection> {
+    let uri = card.uri.clone()?
+    if !(core.music.target(uri) is .List(.Playlist)) || uri == DJ { return .None }
+    let images: Vec<WireImage> = []
+    if card.images is .Some(all) {
+        for one in all.items ?? [] { images.append_move(one.sources.clone() ?? []) }
+    }
+    .Some(core.music.Collection {
+        uri,
+        title: card.name.clone()?,
+        by: [core.music.Link { name: owner_of(card) ?? "" }],
+        art: pick(.Some(images.clone()), core.music.Size.Medium.pixels()),
+        poster: pick(.Some(images), core.music.Size.Large.pixels()),
+    })
+}
+
 /// The number that the Web API gives to the device called `name`.
 pub fn device(json: str, name: str) -> Option<str> {
     let wire = std.json.decode<WireDevices>(json) catch { std.json.Bad { .. } => return .None }
