@@ -42,6 +42,8 @@ priv struct Pretended {
     /// The refresh token of the second sign-in, and the number of its access token that counts.
     mixes_kept: str = ""
     mixes_valid: u64 = 1
+    /// How many songs each mix has.
+    mix_songs: u64 = 50
     /// What Spotify's own first page answers instead of its rows.
     first_page: Option<app.Answer> = .None
 }
@@ -93,10 +95,23 @@ priv fn row(id: str) -> str {
 priv fn Pretended.first_page(mut p: Pretended, r: app.Request) -> app.Answer {
     if !r.nameless { return app.Answer { status: 403 } }
     if r.token != "m${p.mixes_valid}" { return app.Answer { status: 401 } }
+    if p.first_page.is_none() && r.body.contains("fetchPlaylistContents") {
+        return app.Answer { status: 200, body: mix_page(r.body, p.mix_songs) }
+    }
     if p.first_page is .Some(other) {
         return app.Answer { status: other.status, body: other.body.clone(), wait_s: other.wait_s }
     }
     app.Answer { status: 200, body: row(if r.body.contains(MADE_ROW) { "made" } else { "top" }) }
+}
+
+/// A page of the songs of a mix, which has `total`.
+priv fn mix_page(ask: str, total: u64) -> str {
+    let digits = ask.split("\"offset\":")[1].split(",")[0]
+    let from = std.num.parse_u64(digits) ?? 0
+    let rows = ["{\"itemV2\":{\"data\":{\"uri\":\"spotify:track:$i\"}}}"
+        for i in from..std.num.min(from + SONGS_PAGE, total)]
+    let content = "{\"totalCount\":$total,\"items\":[${std.text.join(rows, ",")}]}"
+    "{\"data\":{\"playlistV2\":{\"content\":$content}}}"
 }
 
 priv fn Pretended.mixes_token(mut p: Pretended, r: app.Request) -> app.Answer {
@@ -113,7 +128,7 @@ priv fn Pretended.mixes_token(mut p: Pretended, r: app.Request) -> app.Answer {
 priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     let path = r.url.replace(app.session.API, "")
     p.asked.push(path.clone())
-    if r.url == FIRST_PAGE { return p.first_page(r) }
+    if r.url == APPS_SERVER { return p.first_page(r) }
     if r.body.contains(core.account.ClientId.desktop().text()) { return p.mixes_token(r) }
     if path.contains("/api/token") {
         p.renewals += 1
@@ -135,6 +150,10 @@ priv fn Pretended.answer(mut p: Pretended, r: app.Request) -> app.Answer {
     if p.spent is .Some(start) && path.starts_with(start) {
         let body = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#
         return app.Answer { status: 429, wait_s: 25_320, body }
+    }
+    // Spotify keeps some lists to itself.
+    if path.starts_with("/playlists/closed") && path.contains("/items") {
+        return app.Answer { status: 403 }
     }
     if p.broken is .Some(start) && path.starts_with(start) { return app.Answer { status: 500 } }
     let parts = path.split("offset=")

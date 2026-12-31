@@ -1,12 +1,14 @@
-/// The playlists that Spotify makes for the listener, such as Discover Weekly and the daily mixes.
+/// The playlists that Spotify makes for the listener, such as Discover Weekly and the daily mixes,
+/// and their songs.
 ///
-/// The Web API does not have them. Spotify's own apps get them from another server, which answers
+/// The Web API does not have either. Spotify's own apps get them from another server, which answers
 /// only to Spotify's own name. So this needs a second sign-in in the name of Spotify's desktop app,
 /// and no name of ours in the request. Spotify does not support that and may end it any day, so
 /// everything else works without it. What to ask for is from Spotifast (see NOTICE.md).
 namespace app.library
 
-pub const FIRST_PAGE: str = "https://api-partner.spotify.com/pathfinder/v2/query"
+/// Where Spotify's own apps ask.
+pub const APPS_SERVER: str = "https://api-partner.spotify.com/pathfinder/v2/query"
 /// The numbers of the two rows on Spotify's first page.
 priv const MADE_ROW: str = "0JQ5DAUnp4wcj0bCb3wh3S"
 priv const TOP_ROW: str = "0JQ5DAnM3wGh0gz1MXnu89"
@@ -15,6 +17,13 @@ priv const QUESTION: str = r#"{"operationName":"homeSection","variables":{
 "uri":"spotify:section:ROW","country":"","timeZone":"","sp_t":"","sectionItemsLimit":50,
 "sectionItemsOffset":0},"extensions":{"persistedQuery":{"version":1,"sha256Hash":
 "eb3fba2d388cf4fc4d696b1757a58584e9538a3b515ea742e9cc9465807340be"}}}"#
+
+/// The same for the songs of a playlist.
+priv const SONGS_HASH: str = "5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b"
+priv const SONGS_PAGE: u64 = 100
+/// How many opened lists are saved, and how many songs one may have. They share one file.
+priv const OPENED_MAX: u64 = 30
+priv const OPENED_SONGS_MAX: u64 = 200
 
 priv const MINUTE_MS: u64 = 60_000
 /// Some of them change several times a day.
@@ -59,6 +68,7 @@ priv fn leave_mixes(d: Desk, shelf: app.shelf.Shelf) -> bool needs { Tools } {
     let gone = d.mixes.with { mut s =>
         s.forget()
         shelf.keep_mixed(app.shelf.Mixed {})
+        shelf.keep_opened([])
         // The system calls it an error to clear what is not there.
         app.Vault.load(.Mixes).is_none() || app.Vault.clear(.Mixes)
     }
@@ -116,8 +126,82 @@ priv fn keep_mixed(d: Desk, shelf: app.shelf.Shelf, mixed: app.shelf.Mixed) -> b
     }
 }
 
+/// The songs of a list that the Web API keeps to itself. The saved ones at once, and new ones when
+/// those are old.
+priv fn load_closed(d: Desk, shelf: app.shelf.Shelf, visit: u64, uri: str)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let now_ms = wall_ms()
+    let saved = shelf.opened().find({ o => o.uri == uri })
+    if saved is .Some(have) {
+        show(.Some(visit), 0, have.tracks, false)
+        if !is_due(now_ms, have.at_ms, MIXES_FRESH_MS) { return }
+    }
+    let read = match try read_closed(d, visit, uri, saved.is_none()) {
+        .Ok(all) => all
+        .Err(why) => {
+            std.sys.Stdio.eprintln("lubdub: the songs of $uri did not come: ${why.advice()}")
+            if mixes_grant(d) is .Off { let _ = leave_mixes(d, shelf) }
+            if saved.is_some() { return }
+            match why {
+                .Offline | .Busy { .. } => fail why
+                // The page says that it can still be played. The first sign-in is not to blame.
+                _ => fail .Refused { status: 403 }
+            }
+        }
+    }
+    // The listener went on to another page.
+    let .Some(tracks) = read else { return }
+    if saved is .Some(have) && uris(have.tracks) != uris(tracks) {
+        show(.Some(visit), 0, tracks, false)
+    }
+    if tracks.len() > OPENED_SONGS_MAX { return }
+    d.mixes.with { mut s =>
+        // Whoever left meanwhile leaves nothing behind.
+        if s.is_signed_in() {
+            let all: Vec<app.shelf.Opened> = [
+                app.shelf.Opened { uri: uri.clone(), at_ms: now_ms, tracks: tracks.clone() },
+            ]
+            all.append_move([o.clone() for o in shelf.opened() if o.uri != uri])
+            all.truncate(OPENED_MAX)
+            shelf.keep_opened(all)
+        }
+    }
+}
+
+/// All songs, page by page, which show as they come when `in_parts`. `.None` when the listener
+/// opened something else meanwhile.
+priv fn read_closed(d: Desk, visit: u64, uri: str, in_parts: bool)
+    -> Option<Vec<core.music.Track>> needs { Tools } fails { core.account.Trouble }
+{
+    let tracks: Vec<core.music.Track> = []
+    for page in 0..TRACKS_MAX / SONGS_PAGE {
+        if page > 0 && d.is_wanted_elsewhere(.Tracks) { return .None }
+        let got = app.session.send(d.mixes, [songs_question(uri, page * SONGS_PAGE)])?
+        let .Some(part) = core.catalog.mix_songs(got[0]) else { fail .Garbled }
+        let end = page * SONGS_PAGE + part.sent
+        let more = part.sent == SONGS_PAGE && end < part.total
+        if in_parts { show(.Some(visit), tracks.len(), part.items, more) }
+        tracks.append_move(move part.items)
+        if !more { break }
+    }
+    .Some(tracks)
+}
+
+priv fn songs_question(uri: str, offset: u64) -> app.Request {
+    let what = "{\"uri\":${std.json.encode(uri)},\"offset\":$offset,\"limit\":$SONGS_PAGE}"
+    let known = "{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"$SONGS_HASH\"}}"
+    let name = "\"operationName\":\"fetchPlaylistContents\""
+    app.Request {
+        url: APPS_SERVER,
+        method: .Post,
+        body: "{$name,\"variables\":$what,\"extensions\":$known}",
+        nameless: true,
+    }
+}
+
 priv fn question(row: str) -> app.Request {
     app.Request {
-        url: FIRST_PAGE, method: .Post, body: QUESTION.replace("ROW", row), nameless: true,
+        url: APPS_SERVER, method: .Post, body: QUESTION.replace("ROW", row), nameless: true,
     }
 }

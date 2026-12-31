@@ -26,7 +26,7 @@ priv fn joined() -> Stage needs { Alone } {
 }
 
 /// How often Spotify's first page was asked since the last look.
-priv fn Stage.pages(g: Stage) -> u64 { g.asked().count({ a => a == FIRST_PAGE }) }
+priv fn Stage.pages(g: Stage) -> u64 { g.asked().count({ a => a == APPS_SERVER }) }
 
 test "without the second sign-in, nobody asks for mixes" {
     provide { Alone } {
@@ -110,5 +110,68 @@ test "the mixes leave alone, or with whoever signs out" {
                 assert p.mixes_kept.is_empty() && p.kept.is_empty() == (job is .SignOut)
             }
         }
+    }
+}
+
+priv fn closed(by: str) -> core.music.Collection {
+    core.music.Collection {
+        uri: "spotify:playlist:closed", title: "Closed", by: [core.music.Link { name: by.clone() }],
+    }
+}
+
+priv fn open_closed(by: str) -> Job { .Tracks { visit: 1, list: closed(by), keep: false } }
+
+test "the songs of a mix come in parts, are saved for two hours, and then only shown if new" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        g.set { mut p => p.mix_songs = 150 }
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 100, true), (100, 50, false)]
+        // Spotify's own lists do not cost a request that would only be refused.
+        assert !g.asked().any({ a => a.starts_with("/playlists/") })
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 150, false)]
+        assert g.pages() == 0
+        std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 150, false)]
+        assert g.pages() == 2
+        std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+        g.set { mut p => p.mix_songs = 30 }
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 150, false), (0, 30, false)]
+        // They leave with the second sign-in.
+        let _ = g.does([.LeaveMixes])
+        assert g.shelf.opened().is_empty()
+    }
+}
+
+test "a list that the Web API refuses comes through the second sign-in, or not at all" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        assert parts(g.does([open_closed("Someone")])) == [(0, 50, false)]
+        let _ = g.does([.LeaveMixes])
+        let _ = g.asked()
+        let refused = core.state.News.Trouble(.Refused { status: 403 })
+        assert g.does([open_closed("Someone")]) == [refused]
+        assert g.pages() == 0
+    }
+}
+
+test "songs that do not come never end the first sign-in, and saved ones stay" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        g.set { mut p => p.first_page = .Some(app.Answer { status: 412 }) }
+        let refused = core.state.News.Trouble(.Refused { status: 403 })
+        assert g.does([open_closed("Spotify")]) == [refused.clone()]
+        g.set { mut p => p.first_page = .None }
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 50, false)]
+        std.sys.Clock.sleep(std.time.seconds(2 * 3_600))
+        g.set { mut p => p.first_page = .Some(app.Answer { status: 412 }) }
+        assert parts(g.does([open_closed("Spotify")])) == [(0, 50, false)]
+        // Spotify ends the second sign-in.
+        g.set { mut p => p.mixes_valid = 9 }
+        let news = g.does([open_closed("Spotify"), open_closed("Spotify")])
+        assert news.contains(core.state.News.Grant(.Off)) && news.contains(refused)
+        assert !news.any({ n => n is .Trouble(.Expired) | .Account(_) })
     }
 }

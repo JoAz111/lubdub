@@ -98,6 +98,34 @@ test "a row of mixes keeps the playlists, without the DJ and without gaps" {
     }
 }
 
+test "the songs of a mix come with their artists, album and length" {
+    let json = r#"{"data":{"playlistV2":{"__typename":"Playlist","content":{
+        "totalCount":150,"items":[
+        {"itemV2":{"data":{"__typename":"Track","uri":"spotify:track:1","name":"One",
+            "trackDuration":{"totalMilliseconds":225834},
+            "artists":{"items":[{"profile":{"name":"Ada"},"uri":"spotify:artist:a"},
+                {"profile":null}, {"profile":{"name":"Bo"},"uri":null}]},
+            "albumOfTrack":{"uri":"spotify:album:b","name":"B","coverArt":{"sources":[
+                {"url":"m","width":300,"height":300},{"url":"s","width":64,"height":64}]}}}}},
+        null, {"itemV2":null}, {"itemV2":{"data":{"__typename":"NotFound"}}},
+        {"itemV2":{"data":{"uri":"spotify:episode:e","name":"Talk"}}},
+        {"itemV2":{"data":{"uri":"spotify:track:2","albumOfTrack":null}}}]}}}}"#
+    let .Some(page) = core.catalog.mix_songs(json) else {
+        assert false
+        return
+    }
+    // What was left out still counts, or the next page would start too early.
+    assert page.sent == 6 && page.total == 150 && page.items.len() == 2
+    let one = page.items[0]
+    assert one.title == "One" && one.duration_ms == 225_834 && one.art == "m"
+    assert core.music.names(one.artists) == "Ada, Bo" && one.artists[0].uri == "spotify:artist:a"
+    assert one.album == core.music.Link { uri: "spotify:album:b", name: "B" }
+    let gone = r#"{"data":{"playlistV2":{"__typename":"NotFound","message":"gone"}}}"#
+    for bad in ["", "{}", gone, r#"{"errors":[]}"#] {
+        assert core.catalog.mix_songs(bad).is_none()
+    }
+}
+
 test "nothing that arrives stops us" {
     verify.property(seed: 7, trials: 2_000) { mut t =>
         // A page cut short or with one byte changed.

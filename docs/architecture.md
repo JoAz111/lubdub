@@ -172,6 +172,10 @@ The Web API no longer has a list of new albums, and never lists Discover Weekly 
   session, its own entry in the keychain and its own file, `lists/mixes.json`.
 - The two rows are asked for together, at most once in two hours, and half an hour after an error.
   The file says when, so a restart changes nothing. Whatever comes back, the saved rows stay.
+- The same server also has the songs of Spotify's own playlists, and of any other that the Web API
+  refuses. They are asked for when such a list is opened, 100 at a time. The last 30 lists are saved
+  in `lists/opened.json` for two hours. Without the second sign-in, the page says that Spotify did
+  not send the songs, and the list can still be played.
 
 ## Settings
 

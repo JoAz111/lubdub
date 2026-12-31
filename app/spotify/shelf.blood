@@ -23,6 +23,10 @@ pub struct News {
 @derive(std.Json, Eq)
 pub struct Mixed { pub next_ms: u64 = 0, pub mixes: core.music.Mixes = core.music.Mixes {} }
 
+/// The songs of a list that only the second sign-in can read, as they were at `at_ms`.
+@derive(std.Json, Eq)
+pub struct Opened { pub uri: str, pub at_ms: u64, pub tracks: Vec<core.music.Track> }
+
 /// `.None` when the system did not say where files are kept.
 pub struct Shelf { priv at: Option<str> }
 
@@ -120,6 +124,16 @@ pub fn Shelf.mixed(s: Shelf) -> Mixed needs { std.sys.Fs } {
 
 pub fn Shelf.keep_mixed(s: Shelf, mixed: Mixed) needs { std.sys.Fs, std.sys.Stdio } {
     s.write("lists/mixes.json", std.json.encode(mixed))
+}
+
+/// Those that the listener opened last, the newest first.
+pub fn Shelf.opened(s: Shelf) -> Vec<Opened> needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return [] }
+    read<Vec<Opened>>("$at/lists/opened.json") ?? []
+}
+
+pub fn Shelf.keep_opened(s: Shelf, all: Vec<Opened>) needs { std.sys.Fs, std.sys.Stdio } {
+    s.write("lists/opened.json", std.json.encode(all))
 }
 
 /// Where the answers of the Web API go. They leave with the lists.

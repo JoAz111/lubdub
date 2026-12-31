@@ -236,7 +236,7 @@ priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .Mixes => load_mixes(d, shelf)
         .JoinMixes => join_mixes(d)?
         .LeaveMixes => if !leave_mixes(d, shelf) { fail .NotForgotten }
-        .Tracks { visit, list, keep } => load_tracks(d, shelf, .Some(visit), list, keep)?
+        .Tracks { visit, list, keep } => open_list(d, shelf, visit, list, keep)?
         // Only the newest search counts, and this one is older.
         .Search { visit, text } => if !d.is_wanted_elsewhere(.Tracks) { search(d, visit, text)? }
         .Home { visit, range } => load_home(d, shelf, visit, range)?
@@ -719,6 +719,28 @@ priv fn load_tracks(
     let (whole, first) = start_of(d, shelf, visit, list)?
     bring(d, shelf, Reading { visit, keep, saved, count }, whole, first)?
     if whole.kind() is .Album { load_more(d, visit, whole)? }
+}
+
+/// The songs of the list on the open page. Those that the Web API keeps to itself come through the
+/// second sign-in, if there is one.
+priv fn open_list(
+    d: Desk,
+    shelf: app.shelf.Shelf,
+    visit: u64,
+    list: core.music.Collection,
+    keep: bool,
+)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let has_other_way = list.kind() is .Playlist && mixes_grant(d) is .On
+    if has_other_way && list.is_from_spotify() { return load_closed(d, shelf, visit, list.uri)? }
+    match try load_tracks(d, shelf, .Some(visit), list, keep) {
+        .Ok(_) => {}
+        .Err(.Refused { status: 403 | 404 }) if has_other_way => {
+            load_closed(d, shelf, visit, list.uri)?
+        }
+        .Err(why) => fail why
+    }
 }
 
 /// What a list is read for, and what we knew of it before Spotify was asked.
