@@ -125,7 +125,7 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.known = []
     s.fresh = core.music.Fresh {}
     s.fresh_by_ms = 0
-    s.mixes = core.music.Mixes {}
+    forget_mixes(mut s)
     s.unfolded = .None
     s.run = Run {}
     turn_to(mut s, .Home)
@@ -195,6 +195,13 @@ priv fn unfold(mut s: State, row: MixRow) {
     s.unfolded = if s.unfolded == .Some(row) { .None } else { .Some(row) }
 }
 
+/// Shows only this kind in the sidebar, from its top, or everything again.
+priv fn sort(mut s: State, kind: core.music.Kind) {
+    s.sorted = if s.sorted == .Some(kind) { .None } else { .Some(kind) }
+    s.sight.side_y = 0.0
+    s.side_drift = Drift {}
+}
+
 /// Shows the change at once. Soloist's next event confirms or corrects it.
 pub fn update(mut s: State, move msg: Msg) {
     match move msg {
@@ -242,11 +249,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .ToggleStage => {
             if s.sound is .Ready && s.player.track.is_some() { s.shows_stage = !s.shows_stage }
         }
-        .Sort { kind } => {
-            s.sorted = if s.sorted == .Some(kind) { .None } else { .Some(kind) }
-            s.sight.side_y = 0.0
-            s.side_drift = Drift {}
-        }
+        .Sort { kind } => sort(mut s, kind)
         .ToggleQueue => s.shows_queue = !s.shows_queue
         .ShowHome => show_home(mut s)
         .ShowSettings => show_settings(mut s)
@@ -255,6 +258,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .OpenSource => send(mut s, .OpenPage { url: core.settings.SOURCE.clone() })
         .Since { range } => since(mut s, range)
         .Unfold { row } => unfold(mut s, row)
+        .Browse { topic } => browse(mut s, topic)
+        .ShowMore => show_more(mut s)
         .Find => show_search(mut s)
         .SearchText { text } => set_query(mut s, text)
         .Search => search(mut s)

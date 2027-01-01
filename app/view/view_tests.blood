@@ -270,6 +270,38 @@ test "the shortcut leads to the search field, and what is typed there is only a 
     assert s.albums.len() == 1 && s.tracks.len() > 0
 }
 
+test "a press leads from the topics to a page, a row, its next part and an album" {
+    let (s, stage) = house()
+    core.state.update(mut s, .Find)
+    settle(mut s, mut stage)
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 2_400.0)
+    let sh = ui.FakeShell {}
+    s.sight.h = 2_400.0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, rows_id(s).child("topics").index(1).index(6), 0.5)
+    assert s.page is .Topic { topic } && topic.uri == s.topics[6].uri
+    settle(mut s, mut stage)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, rows_id(s).index(2).child("head").child("more").child("b"), 0.5)
+    assert s.page is .Topic { topic } && topic.is_row() && topic.name == "New albums"
+    settle(mut s, mut stage)
+    // To the end of the row.
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Wheel { x: 700.0, y: 700.0, dx: 0.0, dy: 9_000.0 }, draw, on)
+    s.sight.y = w.scroll_of(rows_id(s))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, rows_id(s).child("more"), 0.5)
+    settle(mut s, mut stage)
+    assert s.rows[0].lists.len() == 200 && s.goes_on()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press(mut w, mut s, rows_id(s).index(10).index(51), 0.5)
+    assert s.open() == s.known[s.known.len() - 1].found.rows[0].lists[51].uri
+}
+
 test "the way back is beside the page and never over a cover" {
     let (s, _) = house()
     core.state.update(mut s, .Find)

@@ -59,6 +59,10 @@ pub enum Msg {
     Since { range: Range }
     /// Shows all of this row on the first page, or only its first line again.
     Unfold { row: MixRow }
+    /// Opens the page of a topic, or one of its rows in full.
+    Browse { topic: core.music.Topic }
+    /// Asks for the next part of the row that is open.
+    ShowMore
     /// Goes to the field for the search.
     Find
     SearchText { text: str }
@@ -107,7 +111,11 @@ pub enum Effect {
     LoadFresh
     /// The playlists that Spotify makes for the listener.
     LoadMixes
-    /// Starts the second sign-in, which these need.
+    /// Every topic of Spotify's catalogue.
+    LoadTopics
+    /// The page of the topic at `uri`, or a part of the row there, from `from` on.
+    LoadTopic { visit: u64, uri: str, from: u64 }
+    /// Starts the second sign-in, which all of these need.
     JoinMixes
     /// Ends it, and forgets them.
     LeaveMixes
@@ -159,6 +167,9 @@ pub enum News {
     Library { items: Vec<core.music.Collection>, complete: Vec<core.music.Kind> }
     Fresh(core.music.Fresh)
     Mixes(core.music.Mixes)
+    Topics(Vec<core.music.Topic>)
+    /// The next part of the row that is open, from `from` on.
+    Row { visit: u64, from: u64, row: core.music.Row }
     Grant(core.account.Grant)
     /// Every song that the listener likes.
     Likes { uris: Vec<str> }
@@ -213,6 +224,7 @@ pub enum Page {
     Home
     Search
     Settings
+    Topic { topic: core.music.Topic }
     List { list: core.music.Collection }
 }
 
@@ -245,7 +257,10 @@ pub struct State {
     /// The playlists that Spotify makes for the listener, and whether we may ask for them.
     pub mixes: core.music.Mixes = core.music.Mixes {}
     pub grant: core.account.Grant = .Off
-    /// Which row of them shows in full.
+    /// What Spotify's catalogue is made of, and when to ask for it again.
+    pub topics: Vec<core.music.Topic> = []
+    pub topics_by_ms: u64 = 0
+    /// Which row of [[mixes]] shows in full.
     pub unfolded: Option<MixRow> = .None
     /// Changes on their way to Spotify, the oldest first.
     pub pledges: Vec<Pledge> = []
@@ -271,10 +286,12 @@ pub struct State {
     pub albums: Vec<core.music.Collection> = []
     pub artists: Vec<core.music.Collection> = []
     pub playlists: Vec<core.music.Collection> = []
+    /// What the page of a topic shows.
+    pub rows: Vec<core.music.Row> = []
     /// Counts the pages opened, so that a late answer for an earlier one is recognized.
     pub visit: u64 = 0
     pub tracks: Vec<core.music.Track> = []
-    /// Whether more of [[tracks]] is on its way.
+    /// Whether more of [[tracks]], or of the open row, is on its way.
     pub more: bool = false
     /// How long all of [[tracks]] take. Kept, since a long list is too long to add up in every
     /// frame.
@@ -315,7 +332,7 @@ pub fn State.open(s: State) -> str { if s.page is .List { list } { list.uri.clon
 /// Whether the page is made of a few songs and cards, and not of one list.
 pub fn State.has_cards(s: State) -> bool {
     match s.page {
-        .Home | .Search => true
+        .Home | .Search | .Topic { .. } => true
         .Settings => false
         .List { list } => list.kind() is .Artist
     }

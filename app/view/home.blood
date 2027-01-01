@@ -61,17 +61,11 @@ priv fn mixes(
     }
     let is_open = s.unfolded == .Some(row)
     v.col(key, ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
-            v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                heading(mut v, "h", title, width - 100.0)
-            }
-            if all.len() > across(width) {
-                v.row("more", ui.Box { w: .Hug, h: .Fixed(HEADING_H), align: .Center }) { mut v =>
-                    let label = if is_open { "Show less" } else { "Show all" }
-                    quiet_button(mut v, "b", label, app.look.FAINT, .Unfold { row })
-                }
-            }
-        }
+        let label = if is_open { "Show less" } else { "Show all" }
+        let goes_on = all.len() > across(width)
+        let more: Option<(str, core.state.Msg)> = if goes_on { .Some((label, .Unfold { row })) }
+            else { .None }
+        heading_with(mut v, "head", title, width, more)
         card_lines(s, "cards", all, if is_open { all.len() } else { 1 }, width, mut v, mut places)
     }
 }

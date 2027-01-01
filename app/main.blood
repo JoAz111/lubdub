@@ -123,9 +123,13 @@ priv fn take_in(
     core.state.look(mut s, spotted, app.view.rows_in_sight(s), .Some(app.view.lists_seen(s)))
 }
 
-/// What a scroll may change in the picture: the songs and lists in it, and where the menu is.
-priv fn described(s: core.state.State) -> ((u64, u64), (u64, u64), Option<core.state.Place>) {
-    (app.view.in_sight(s), app.view.lists_in_sight(s), s.sight.menu)
+/// What a scroll may change in the picture: the songs, lists and cards in it, and where the menu
+/// is.
+priv fn described(s: core.state.State) -> ([(u64, u64); 3], Option<core.state.Place>) {
+    let near = [
+        app.view.in_sight(s), app.view.lists_in_sight(s), app.view.lines_in_sight(s),
+    ]
+    (near, s.sight.menu)
 }
 
 /// Hands over what the state asked for, and takes in what came back. Returns whether anything did.
@@ -237,7 +241,9 @@ priv fn play(o: Options) -> u8
     loop {
         if settle(mut s, mut r, mut hung) { brisk = 1 }
         if s.load is .Ready && std.mem.take(mut wish) is .Some(uri) {
-            core.state.update(mut s, .Open { uri })
+            let topic = core.music.Topic { uri: uri.clone(), name: "Browse" }
+            core.state.update(mut s, if topic.is_known() { core.state.Msg.Browse { topic } }
+                else { .Open { uri } })
             continue
         }
         // There is no cover before there is a song.

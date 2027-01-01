@@ -83,10 +83,13 @@ pub fn receive(mut s: State, move news: News) {
             s.mixes = mixes
             part_mixes(mut s)
         }
+        .Topics(topics) => if has_owner(s) && s.grant is .On { s.topics = topics }
+        .Row { visit, from, row } => if visit == s.visit { add_row(mut s, from, row) }
         .Grant(grant) => {
             s.grant = grant
-            if !(grant is .On) { s.mixes = core.music.Mixes {} } else if s.account is .SignedIn {
+            if !(grant is .On) { forget_mixes(mut s) } else if s.account is .SignedIn {
                 send(mut s, .LoadMixes)
+                ask_topics(mut s)
             }
         }
         .Likes { uris } => if has_owner(s) {
@@ -114,7 +117,11 @@ pub fn receive(mut s: State, move news: News) {
         }
         .Key(key) => obey(mut s, key)
         // Songs that are already here stay.
-        .LoadFailed { visit } => if visit == s.visit && s.load is .Waiting { s.load = .Failed }
+        .LoadFailed { visit } => if visit == s.visit {
+            if s.load is .Waiting { s.load = .Failed }
+            // The button for the next part is there again.
+            if s.page is .Topic { .. } { s.more = false }
+        }
         .NoCover { art, gone } => s.covers.lose(art, gone, s.now_ms)
         .Account(account) => set_account(mut s, account)
         // Stopped meanwhile: nobody waits for the page.

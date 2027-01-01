@@ -298,6 +298,7 @@ priv fn page(s: core.state.State, width: f32, mut v: ui.View<core.state.Msg>, mu
             .Home => home_page(s, inner, mut v, mut places)
             .Search => search_page(s, inner, mut v, mut places)
             .Settings => settings_page(s, inner, mut v)
+            .Topic { topic } => topic_page(s, topic, inner, mut v, mut places)
             .List { list } => list_page(s, list, inner, mut v, mut places)
         }
     }

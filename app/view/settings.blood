@@ -94,7 +94,7 @@ priv fn mixes_setting(s: core.state.State, width: f32, mut v: ui.View<core.state
     let (about, label) = match s.grant {
         .Off => ("Unofficial. The second sign-in names Spotify's desktop app.", "Connect")
         .Browser => ("Go on in your browser.", "Cancel")
-        .On => ("Made for you, on Home. Unofficial, so Spotify may end it.", "Remove")
+        .On => ("On Home, and Browse in Search. Unofficial, so Spotify may end it.", "Remove")
     }
     setting(mut v, "mixes", "Your Spotify mixes", about, width, 140.0) { mut v =>
         let msg: core.state.AccountMsg = match s.grant {

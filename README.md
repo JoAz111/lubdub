@@ -33,7 +33,8 @@ lossless.
 
 - **Your library:** playlists, albums, liked songs and the artists you follow
 - **Home:** what you played last and play most, what is new, and the mixes that Spotify makes for you
-- **Search:** songs, artists, albums and playlists
+- **Search:** songs, artists, albums and playlists, and with the mixes turned on, all of Spotify by genre
+  and mood
 - **Hearts:** like a song, save an album, follow an artist
 - **On a Mac:** the media keys, and the player in the menu bar
 

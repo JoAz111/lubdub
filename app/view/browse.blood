@@ -1,0 +1,169 @@
+/// Spotify's catalogue: the topics, the page of one, and one row in full.
+namespace app.view
+
+priv const TILE_MIN: f32 = 150.0
+priv const TILE_H: f32 = 64.0
+/// How many lines of topics a row shows before it has to be opened.
+priv const TILE_LINES: u64 = 2
+
+priv fn tiles_across(width: f32) -> u64 {
+    std.num.max(((width + app.look.APART) / (TILE_MIN + app.look.APART)).to_u64(), 1)
+}
+
+/// Topics side by side, on at most `lines` lines that reach from edge to edge. Each has the color
+/// that Spotify gave it, a little darker where its name could not be read.
+priv fn tiles(
+    key: str,
+    all: Vec<core.music.Topic>,
+    lines: u64,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+) {
+    let across = tiles_across(width)
+    let gap = app.look.APART
+    let wide = (width - (across - 1).to_f32() * gap) / across.to_f32()
+    v.col(key, ui.Box { w: .Fixed(width), h: .Hug, gap }) { mut v =>
+        for line in 0..std.num.min((all.len() + across - 1) / across, lines) {
+            v.row_ix(line, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+                for i in line * across..std.num.min((line + 1) * across, all.len()) {
+                    tile(all[i], i, wide, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn tile(topic: core.music.Topic, i: u64, width: f32, mut v: ui.View<core.state.Msg>) {
+    // Darker under the pointer: on anything lighter, the name would be hard to read.
+    let dark = app.look.color(app.look.GROUND)
+    let ground = app.look.color(app.look.deep(topic.rgb))
+    let st = v.style(ui.Style {
+        radius: app.look.RADIUS,
+        bg: .Some(ground),
+        hover_bg: .Some(ui.Color.mix_srgb(ground, dark, 0.15)),
+        pressed_bg: .Some(ui.Color.mix_srgb(ground, dark, 0.3)),
+    })
+    let pad = ui.Insets.xy(app.look.APART, 0.0)
+    v.row_ix(
+        i, ui.Box { w: .Fixed(width), h: .Fixed(TILE_H), align: .Center, pad, style: st },
+    ) { mut v =>
+        v.on_click(.Browse { topic: topic.clone() })
+        let f = font(app.look.BODY, app.look.SEMIBOLD)
+        line(mut v, "t", topic.name, width - 2.0 * app.look.APART, f, app.look.INK)
+    }
+}
+
+priv fn topic_hint(s: core.state.State, is_row: bool) -> Option<str> {
+    match s.load {
+        .Waiting => .Some("Loading…")
+        .Failed => .Some("Spotify did not send this page.")
+        .Ready => {
+            if !s.rows.all({ r => r.is_empty() }) { return .None }
+            // Such as podcasts, which are all that some topics have.
+            .Some(if is_row { "Nothing here that Lubdub can play." }
+                else { "Spotify has no music here for you right now." })
+        }
+    }
+}
+
+priv fn topic_page(
+    s: core.state.State,
+    topic: core.music.Topic,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    v.scroll(rows_key(s), ui.Box { w: .Fill, h: .Fill, pad: page_pad() }) { mut v =>
+        v.row("title", ui.Box { w: .Fixed(width), h: .Fixed(TITLE_H), align: .Center }) { mut v =>
+            let f = font(app.look.TITLE, app.look.BOLD)
+            line(mut v, "t", topic.name, width, f, app.look.INK)
+        }
+        if topic.is_row() {
+            if s.rows.len() == 1 { whole_row(s, s.rows[0], width, mut v, mut places) }
+        } else {
+            for i in 0..s.rows.len() {
+                v.col_ix(i, ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+                    topic_row(s, s.rows[i], width, mut v, mut places)
+                }
+            }
+        }
+        if topic_hint(s, topic.is_row()) is .Some(text) { say(mut v, "hint", text, app.look.MUTED) }
+    }
+}
+
+/// The start of a row, with a way to the rest of it.
+priv fn topic_row(
+    s: core.state.State,
+    row: core.music.Row,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    let is_tiles = row.lists.is_empty()
+    let title = if !row.title.is_empty() { row.title.clone() }
+        else if is_tiles { "Related" } else { "More" }
+    let fits = if is_tiles { tiles_across(width) * TILE_LINES } else { across(width) }
+    let all = core.music.Topic { uri: row.uri.clone(), name: title.clone() }
+    // Some of what Spotify counts may be nothing that we show.
+    let goes_on = all.is_row() && (row.lists.len() + row.topics.len() > fits || row.has_more())
+    let more: Option<(str, core.state.Msg)> = if goes_on {
+        .Some(("Show all", .Browse { topic: all }))
+    } else { .None }
+    heading_with(mut v, "head", title, width, more)
+    if is_tiles { tiles("tiles", row.topics, TILE_LINES, width, mut v) }
+    else { card_lines(s, "cards", row.lists, 1, width, mut v, mut places) }
+}
+
+priv const TITLE_H: f32 = 52.0
+/// From one line of cards to the next, and from the top of the page to the first.
+priv const LINE_H: f32 = CARD_H + app.look.WIDE
+priv const LINES_TOP: f32 = app.look.GAP + TITLE_H + app.look.NEAR
+/// So many lines more on each side, for a scroll that is faster than the next frame.
+priv const LINES_SPARE: u64 = 2
+
+/// The lines of cards to describe, `first..end`, however long the row is. It may end after the
+/// last one.
+pub fn lines_in_sight(s: core.state.State) -> (u64, u64) {
+    if !(s.page is .Topic { topic } && topic.is_row()) { return (0, 0) }
+    let first = (std.num.max(s.sight.y - LINES_TOP, 0.0) / LINE_H).to_u64()
+    let seen = (std.num.max(s.sight.h, 0.0) / LINE_H).to_u64() + 2
+    (first.saturating_sub(LINES_SPARE), first + seen + LINES_SPARE)
+}
+
+/// A whole row, of which only what is near the eye is described.
+priv fn whole_row(
+    s: core.state.State,
+    row: core.music.Row,
+    width: f32,
+    mut v: ui.View<core.state.Msg>,
+    mut places: Places,
+) {
+    v.spacer("gap", .Fill, .Fixed(app.look.NEAR))
+    if !row.topics.is_empty() {
+        tiles("tiles", row.topics, row.topics.len(), width, mut v)
+        v.spacer("tiles-gap", .Fill, .Fixed(app.look.GAP))
+    }
+    let across = across(width)
+    let lines = (row.lists.len() + across - 1) / across
+    let (near, far) = lines_in_sight(s)
+    let end = std.num.min(far, lines)
+    // A row that got shorter, or a wider window: the last lines have to be there.
+    let first = std.num.min(near, end.saturating_sub(far - near))
+    lines_gap(mut v, "above", first)
+    for line in first..end {
+        let box = ui.Box { w: .Fixed(width), h: .Fixed(LINE_H), gap: card_gap(width, across) }
+        v.row_ix(line, box) { mut v =>
+            for i in line * across..std.num.min((line + 1) * across, row.lists.len()) {
+                card(s, row.lists[i], i, mut v, mut places)
+            }
+        }
+    }
+    lines_gap(mut v, "below", lines - end)
+    if s.more { say(mut v, "rest", "Loading more…", app.look.MUTED) }
+    else if s.goes_on() { word_button(mut v, "more", "Show more", false, .ShowMore) }
+}
+
+/// Stands in for `lines` lines that are not described, so that the others keep their place.
+priv fn lines_gap(mut v: ui.View<core.state.Msg>, key: str, lines: u64) {
+    if lines > 0 { v.spacer(key, .Fill, .Fixed(lines.to_f32() * LINE_H)) }
+}

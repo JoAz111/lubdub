@@ -1,0 +1,69 @@
+/// Spotify's whole catalogue: topics such as Jazz, their pages, and single rows in full. Only the
+/// second sign-in can read it.
+namespace core.state
+
+/// A page of a topic older than this is asked for again. Some have a part for each listener, which
+/// changes during the day.
+pub const TOPIC_FRESH_MS: u64 = 7_200_000
+/// So many of one row are enough. Nobody scrolls further, and each part is one more request.
+pub const ROW_MAX: u64 = 1_000
+
+/// Asks for the topics when the page that shows them is open. Whoever answers asks Spotify much
+/// less often.
+priv fn ask_topics(mut s: State) {
+    let may = s.account is .SignedIn && s.grant is .On && s.page is .Search
+    if !may || s.now_ms < s.topics_by_ms { return }
+    s.topics_by_ms = s.now_ms.saturating_add(FRESH_MS)
+    send(mut s, .LoadTopics)
+}
+
+/// What only the second sign-in brought.
+priv fn forget_mixes(mut s: State) {
+    s.mixes = core.music.Mixes {}
+    s.topics = []
+    s.topics_by_ms = 0
+    s.known.retain { k => !(k.page is .Topic { .. }) }
+}
+
+priv fn browse(mut s: State, move topic: core.music.Topic) {
+    if !topic.is_known() { return }
+    s.shows_stage = false
+    if s.page is .Topic { topic: open } && open.uri == topic.uri {
+        // Once more, only when it did not work.
+        if !(s.load is .Failed) { return }
+        wipe(mut s)
+    } else { turn_to(mut s, .Topic { topic }) }
+    load(mut s)
+}
+
+/// What we know shows at once, and is renewed when old.
+priv fn load_topic(mut s: State, uri: str) {
+    if recall(mut s, uri) is .Some(at_ms) && s.now_ms < at_ms + TOPIC_FRESH_MS { return }
+    send(mut s, .LoadTopic { visit: s.visit, uri: uri.clone(), from: 0 })
+}
+
+/// Whether the row that is open goes on, and we would ask for it.
+pub fn State.goes_on(s: State) -> bool {
+    s.page is .Topic { topic } && topic.is_row() && s.rows.len() == 1
+        && s.rows[0].has_more() && s.rows[0].sent < ROW_MAX
+}
+
+priv fn show_more(mut s: State) {
+    if s.more || !s.goes_on() { return }
+    s.more = true
+    s.trouble = .None
+    send(mut s, .LoadTopic { visit: s.visit, uri: s.open_topic(), from: s.rows[0].sent })
+}
+
+/// The address of the open topic, or empty.
+priv fn State.open_topic(s: State) -> str {
+    if s.page is .Topic { topic } { topic.uri.clone() } else { "" }
+}
+
+/// Takes in the next part of the open row, unless it does not fit to what is there.
+priv fn add_row(mut s: State, from: u64, move next: core.music.Row) {
+    if !s.goes_on() || s.rows[0].sent != from { return }
+    let whole = s.rows[0].clone()
+    whole.extend(next)
+    add_found(mut s, core.music.Found { rows: [whole] })
+}

@@ -102,6 +102,36 @@ test "a frame of the first page and of the large cover is cheap" {
     hold_cheap(s)
 }
 
+test "a frame of the catalogue costs no more in a row of a thousand than in one of a hundred" {
+    let (s, stage) = house()
+    core.state.update(mut s, .Find)
+    settle(mut s, mut stage)
+    assert s.topics.len() > 0
+    // As many as Spotify has.
+    for i in s.topics.len()..60 {
+        s.topics.push(core.music.Topic { uri: "spotify:page:$i", name: "Topic $i", rgb: 0xe91429 })
+    }
+    hold_cheap(s)
+    core.state.update(mut s, .Browse { topic: core.music.Topic { uri: "spotify:page:9" } })
+    settle(mut s, mut stage)
+    // The longest page that we ask for.
+    for i in s.rows.len()..20 { s.rows.push(s.rows[i % 3].clone()) }
+    hold_cheap(s)
+    for n in [100u64, 1_000] {
+        let whole = core.music.Row { sent: n, total: 1_000, lists: [core.music.Collection {
+            uri: "spotify:album:$i", title: "Album $i",
+            by: [core.music.Link { uri: "spotify:artist:$i", name: "Artist $i" }],
+        } for i in 0..n] }
+        core.state.update(mut s, .Browse { topic: core.music.Topic { uri: "spotify:section:$n" } })
+        s.rows = [whole]
+        s.load = .Ready
+        for y in [0.0f32, 2_000.0, 40_000.0] {
+            s.sight.y = y
+            hold_cheap(s)
+        }
+    }
+}
+
 test "the sidebar describes only what is in sight, from top to end" {
     let s = large(1_500)
     let bottom = app.look.APART + 1_500.0 * app.look.ROW_H

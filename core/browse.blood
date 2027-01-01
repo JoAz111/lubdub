@@ -1,0 +1,154 @@
+/// Spotify's whole catalogue as its own apps show it: topics, their pages, and the rows on them.
+/// Podcasts and audiobooks are left out, since Lubdub plays music.
+namespace core.catalog
+
+@derive(std.Json)
+priv struct WireLabel {
+    @std.Json(rename: "transformedLabel")
+    text: Option<str>
+}
+@derive(std.Json) priv struct WireHue { hex: Option<str> }
+@derive(std.Json)
+priv struct WirePlate {
+    title: Option<WireLabel>
+    @std.Json(rename: "backgroundColor")
+    color: Option<WireHue>
+}
+@derive(std.Json)
+priv struct WireTile {
+    @std.Json(rename: "cardRepresentation")
+    plate: Option<WirePlate>
+}
+@derive(std.Json)
+priv struct WireVisuals {
+    @std.Json(rename: "avatarImage")
+    face: Option<WireSources>
+}
+@derive(std.Json) priv struct WireAbout { title: Option<WireLabel> }
+@derive(std.Json)
+priv struct WireShelfItems {
+    items: Option<Vec<Option<WireItem>>>
+    @std.Json(rename: "totalCount")
+    total: Option<u64>
+}
+@derive(std.Json)
+priv struct WireShelf {
+    uri: Option<str>
+    data: Option<WireAbout>
+    @std.Json(rename: "sectionItems")
+    items: Option<WireShelfItems>
+}
+@derive(std.Json) priv struct WireShelves { items: Option<Vec<Option<WireShelf>>> }
+@derive(std.Json) priv struct WireTopicPage { sections: Option<WireShelves> }
+@derive(std.Json)
+priv struct WireBrowse {
+    @std.Json(rename: "browseStart")
+    start: Option<WireTopicPage>
+    browse: Option<WireTopicPage>
+    @std.Json(rename: "browseSection")
+    row: Option<WireShelf>
+}
+@derive(std.Json) priv struct WireBrowseAnswer { data: Option<WireBrowse> }
+
+/// Topics that hold nothing but podcasts or books.
+priv const SPOKEN: [str; 5] = [
+    "spotify:page:0JQ5DArNBzkmxXHCqFLx2J",
+    "spotify:page:0JQ5DAqbMKFETqK4t8f1n3",
+    "spotify:page:0JQ5IMCbQBLl5gxKLgufp8",
+    "spotify:page:0JQ5IMCbQBLjfX9OdDrA5X",
+    "spotify:page:0JQ5IMCbQBLyUJhSxhaPc6",
+]
+/// More than Spotify has on one page, or in one row that we asked for.
+priv const ROWS_MAX: u64 = 30
+priv const CARDS_MAX: u64 = 200
+
+/// Every topic there is. `.None` when Spotify did not send them.
+pub fn topics(json: str) -> Option<Vec<core.music.Topic>> {
+    let wire = (try std.json.decode<WireBrowseAnswer>(json)).ok()?
+    let out: Vec<core.music.Topic> = []
+    for shelf in wire.data?.start?.sections?.items? {
+        let .Some(one) = shelf else { continue }
+        let row = row_of(one)
+        out.append_move(move row.topics)
+    }
+    .Some(out)
+}
+
+/// The rows of one topic, without those that have nothing for us. `.None` when Spotify did not
+/// send the page.
+pub fn topic_page(json: str) -> Option<Vec<core.music.Row>> {
+    let wire = (try std.json.decode<WireBrowseAnswer>(json)).ok()?
+    let out: Vec<core.music.Row> = []
+    for shelf in wire.data?.browse?.sections?.items? {
+        if out.len() == ROWS_MAX { break }
+        let .Some(one) = shelf else { continue }
+        let row = row_of(one)
+        if !row.is_empty() { out.push(row) }
+    }
+    .Some(out)
+}
+
+/// A part of one row. `.None` when Spotify did not send it.
+pub fn topic_row(json: str) -> Option<core.music.Row> {
+    let wire = (try std.json.decode<WireBrowseAnswer>(json)).ok()?
+    let row = wire.data?.row?
+    // An error looks like a row without any of this.
+    if row.items.is_none() { return .None }
+    .Some(row_of(row))
+}
+
+priv fn row_of(w: WireShelf) -> core.music.Row {
+    let out = core.music.Row { uri: w.uri.clone() ?? "" }
+    if w.data is .Some(about) { out.title = label(about.title) ?? "" }
+    let .Some(shelf) = w.items else { return out }
+    for item in shelf.items ?? [] {
+        if out.sent == CARDS_MAX { break }
+        out.sent += 1
+        let .Some(one) = item else { continue }
+        let .Some(content) = one.content else { continue }
+        let .Some(card) = content.data else { continue }
+        if topic_of(one.uri.clone() ?? "", card) is .Some(t) { out.topics.push(t) }
+        else if opens(card) is .Some(c) { out.lists.push(c) }
+    }
+    out.total = std.num.max(shelf.total ?? out.sent, out.sent)
+    out
+}
+
+priv fn label(w: Option<WireLabel>) -> Option<str> { w?.text.clone() }
+
+/// `.None` for anything but a topic with a name and something to play.
+priv fn topic_of(uri: str, card: WireCard) -> Option<core.music.Topic> {
+    let plate = card.data?.plate?
+    let topic = core.music.Topic { uri: uri.clone(), name: label(plate.title)? }
+    if !topic.is_known() || SPOKEN[..].any({ s => s == uri }) { return .None }
+    if plate.color is .Some(c) && rgb_of(c.hex.clone() ?? "") is .Some(rgb) { topic.rgb = rgb }
+    .Some(topic)
+}
+
+/// The color that `#1e3264` stands for.
+priv fn rgb_of(hex: str) -> Option<u32> {
+    if hex.len() != 7 || !hex.starts_with("#") { return .None }
+    .Some((try std.num.parse_u64_radix(hex[1..7], 16)).ok()?.to_u32())
+}
+
+/// Without a cover, it still opens.
+priv fn sources(cover: Option<WireSources>) -> Option<Vec<WireImage>> { cover?.sources.clone() }
+
+priv fn face(card: WireCard) -> Option<Vec<WireImage>> { sources(card.visuals?.face) }
+
+/// A playlist, an album or an artist. `.None` for everything that does not open here.
+priv fn opens(card: WireCard) -> Option<core.music.Collection> {
+    let uri = card.uri.clone()?
+    let nobody: Vec<core.music.Link> = []
+    let (title, by, images) = match core.music.target(uri) {
+        .List(.Playlist) => return mix_of(card)
+        .List(.Album) => (card.name.clone()?, singers(card.artists), sources(card.cover))
+        .List(.Artist) => (card.profile?.name.clone()?, nobody, face(card))
+        .List(.Liked) | .Song | .Episode | .Other => return .None
+    }
+    .Some(core.music.Collection {
+        uri, title, by,
+        art: pick(images, core.music.Size.Medium.pixels()),
+        poster: pick(images, core.music.Size.Large.pixels()),
+    })
+}

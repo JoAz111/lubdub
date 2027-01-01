@@ -101,6 +101,7 @@ priv fn Pretended.first_page(mut p: Pretended, r: app.Request) -> app.Answer {
     if p.first_page is .Some(other) {
         return app.Answer { status: other.status, body: other.body.clone(), wait_s: other.wait_s }
     }
+    if r.body.contains("\"browse") { return app.Answer { status: 200, body: catalogue(r.body) } }
     app.Answer { status: 200, body: row(if r.body.contains(MADE_ROW) { "made" } else { "top" }) }
 }
 

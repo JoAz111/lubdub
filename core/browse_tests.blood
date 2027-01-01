@@ -1,0 +1,98 @@
+/// Answers as the server of Spotify's own apps sends them, shortened.
+namespace core.catalog
+
+/// One thing that is a topic.
+priv fn plate(uri: str, name: str, hex: str) -> str {
+    let card = "\"title\":{\"transformedLabel\":\"$name\"},\"backgroundColor\":{\"hex\":\"$hex\"}"
+    "{\"uri\":\"$uri\",\"content\":{\"data\":{\"data\":{\"cardRepresentation\":{$card}}}}}"
+}
+
+priv const PLAYLIST: str = r#"{"uri":"spotify:playlist:p","content":{"data":{
+    "__typename":"Playlist","uri":"spotify:playlist:p","name":"Blue","images":{"items":[
+    {"sources":[{"url":"big","width":null}]}]},"ownerV2":{"data":{"name":"Spotify"}}}}}"#
+priv const ALBUM: str = r#"{"uri":"spotify:album:a","content":{"data":{"__typename":"Album",
+    "uri":"spotify:album:a","name":"Red","artists":{"items":[{"uri":"spotify:artist:b",
+    "profile":{"name":"Bo"}}]},"coverArt":{"sources":[{"url":"m","width":300},
+    {"url":"s","width":64},{"url":"l","width":640}]}}}}"#
+priv const ARTIST: str = r#"{"uri":"spotify:artist:c","content":{"data":{"__typename":"Artist",
+    "uri":"spotify:artist:c","profile":{"name":"Cy"},"visuals":{"avatarImage":{"sources":[
+    {"url":"face","width":320}]}}}}}"#
+/// A podcast, a book, something that is gone, and nothing at all.
+priv const OTHERS: [str; 4] = [
+    r#"{"uri":"spotify:show:d","content":{"data":{"uri":"spotify:show:d","name":"Talk"}}}"#,
+    r#"{"uri":"spotify:show:e","content":{"data":{"__typename":"Audiobook"}}}"#,
+    r#"{"uri":"spotify:playlist:f","content":{"data":{"__typename":"NotFound"}}}"#,
+    "null",
+]
+
+priv fn shelf(uri: str, title: str, items: Vec<str>, total: u64) -> str {
+    let about = "\"data\":{\"title\":{\"transformedLabel\":$title}}"
+    let all = "{\"totalCount\":$total,\"items\":[${std.text.join(items, ",")}]}"
+    "{\"uri\":\"$uri\",$about,\"sectionItems\":$all}"
+}
+
+test "the topics come with their colors, and without those that are only spoken" {
+    let items: Vec<str> = [
+        plate("spotify:page:1", "Pop", "#477D95"), plate("spotify:page:2", "Odd", "red"),
+        plate(SPOKEN[0], "Podcasts", "#006450"), plate("spotify:xlink:3", "Away", "#000000"),
+        r#"{"uri":"spotify:xlink:4","content":{"data":{"__typename":"BrowseXlinkResponse"}}}"#,
+        "null",
+    ]
+    let row = shelf("spotify:section:0", "null", items, 6)
+    let json = "{\"data\":{\"browseStart\":{\"sections\":{\"items\":[$row,null]}}}}"
+    assert topics(json) == .Some([
+        core.music.Topic { uri: "spotify:page:1", name: "Pop", rgb: 0x477d95 },
+        core.music.Topic { uri: "spotify:page:2", name: "Odd" },
+    ])
+    for bad in ["", "[]", "{}", r#"{"errors":[{}],"data":null}"#, "{\"data\":{\"browse\":{}}}"] {
+        assert topics(bad).is_none() && topic_page(bad).is_none() && topic_row(bad).is_none()
+    }
+}
+
+test "the page of a topic has rows of whatever opens here, and no empty ones" {
+    let mixed: Vec<str> = [PLAYLIST.clone(), ALBUM.clone(), ARTIST.clone()]
+    mixed.push(r#"{"content":{"data":{"uri":"spotify:album:g","name":"Bare"}}}"#)
+    for other in OTHERS { mixed.push(other.clone()) }
+    let talk: Vec<str> = [OTHERS[0].clone()]
+    let all: Vec<str> = [
+        shelf("spotify:section:1", "\"New\"", mixed, 71), shelf("x", "\"Talk\"", talk, 1),
+        shelf("y", "\"Yours\"", [], 0),
+        shelf("z", "null", [plate("spotify:page:1", "90s", "#a56752")], 1),
+    ]
+    let json = "{\"data\":{\"browse\":{\"sections\":{\"items\":[${std.text.join(all, ",")}]}}}}"
+    let rows = topic_page(json) ?? []
+    assert rows.len() == 2 && rows[1].title.is_empty() && rows[1].topics.len() == 1
+    let new = rows[0]
+    // What was left out still counts, or the next part would start too early.
+    assert new.title == "New" && new.sent == 8 && new.total == 71 && new.has_more()
+    assert [c.title.clone() for c in new.lists] == ["Blue", "Red", "Cy", "Bare"]
+    assert [c.art.clone() for c in new.lists] == ["big", "m", "face", ""]
+    assert new.lists[1].by == [core.music.Link { uri: "spotify:artist:b", name: "Bo" }]
+    assert new.lists[1].poster == "l" && new.lists[0].is_from_spotify()
+}
+
+test "the parts of a row go behind each other, and nothing comes twice" {
+    let part = shelf("spotify:section:1", "\"New\"", [PLAYLIST.clone(), ALBUM.clone()], 5)
+    let json = "{\"data\":{\"browseSection\":$part}}"
+    let row = topic_row(json) ?? core.music.Row {}
+    row.extend(topic_row(json) ?? core.music.Row {})
+    assert row.lists.len() == 2 && row.sent == 4 && row.has_more()
+    // Spotify counts more than it has.
+    row.extend(core.music.Row { total: 5 })
+    assert !row.has_more()
+    let gone = r#"{"data":{"browseSection":{"__typename":"NotFound"}}}"#
+    assert topic_row(gone).is_none()
+}
+
+test "no catalogue that arrives stops us" {
+    let whole = shelf("spotify:section:1", "\"New\"", [PLAYLIST.clone(), ALBUM.clone()], 5)
+    verify.property(seed: 11, trials: 1_000) { mut t =>
+        let bytes: Vec<u8> = []
+        for b in std.bytes.of_str("{\"data\":{\"browseSection\":$whole}}") { bytes.push(b) }
+        bytes.truncate(t.pick(bytes.len() + 1))
+        if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.draw<u8>() }
+        let text = std.text.from_utf8(bytes) ?? ""
+        let _ = (topics(text), topic_page(text), topic_row(text))
+        true
+    }
+}

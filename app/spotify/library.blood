@@ -14,6 +14,8 @@ pub enum Job {
     Mixes
     JoinMixes
     LeaveMixes
+    Topics
+    Topic { visit: u64, uri: str, from: u64 }
     Tracks { visit: u64, list: core.music.Collection, keep: bool }
     Home { visit: u64, range: core.state.Range }
     Artist { visit: u64, artist: core.music.Collection }
@@ -33,6 +35,8 @@ pub fn Job.lane(j: Job) -> Lane {
         // They take their time, and must not stand in the way.
         .Fresh | .Mixes => .Later
         .Tracks { .. } | .Home { .. } | .Artist { .. } | .Search { .. } => .Tracks
+        // Someone looks at the page that waits for them.
+        .Topics | .Topic { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
     }
 }
@@ -41,10 +45,10 @@ pub fn Job.lane(j: Job) -> Lane {
 priv fn Job.visit(j: Job) -> Option<u64> {
     match j {
         .Tracks { visit, .. } | .Home { visit, .. } => .Some(visit)
-        .Artist { visit, .. } | .Search { visit, .. } => .Some(visit)
+        .Artist { visit, .. } | .Search { visit, .. } | .Topic { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .None
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .None
-        .Mixes | .JoinMixes | .LeaveMixes => .None
+        .Mixes | .JoinMixes | .LeaveMixes | .Topics => .None
     }
 }
 
@@ -234,6 +238,8 @@ priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
             std.sys.Stdio.eprintln("lubdub: what is new did not come: ${why.advice()}")
         }
         .Mixes => load_mixes(d, shelf)
+        .Topics => load_topics(d, shelf)
+        .Topic { visit, uri, from } => load_topic(d, shelf, visit, uri, from)?
         .JoinMixes => join_mixes(d)?
         .LeaveMixes => if !leave_mixes(d, shelf) { fail .NotForgotten }
         .Tracks { visit, list, keep } => open_list(d, shelf, visit, list, keep)?

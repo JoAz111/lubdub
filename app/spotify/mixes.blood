@@ -69,6 +69,7 @@ priv fn leave_mixes(d: Desk, shelf: app.shelf.Shelf) -> bool needs { Tools } {
         s.forget()
         shelf.keep_mixed(app.shelf.Mixed {})
         shelf.keep_opened([])
+        shelf.keep_topics(app.shelf.Topics {})
         // The system calls it an error to clear what is not there.
         app.Vault.load(.Mixes).is_none() || app.Vault.clear(.Mixes)
     }

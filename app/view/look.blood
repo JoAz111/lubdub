@@ -74,16 +74,28 @@ pub fn tint(pixels: [u8]) -> u32 {
         weight += vivid
     }
     if weight == 0 { return 0x3a3640 }
-    let top = std.num.max(std.num.max(std.num.max(red, green), blue) / weight, 1)
-    // Darker each time, from 168 down to 40.
+    readable(red / weight, green / weight, blue / weight, 168)
+}
+
+/// The color of a topic, just dark enough for our text.
+pub fn deep(rgb: u32) -> u32 {
+    let (r, g, b) = ((rgb >> 16 & 255).to_u64(), (rgb >> 8 & 255).to_u64(), (rgb & 255).to_u64())
+    readable(r, g, b, std.num.max(std.num.max(std.num.max(r, g), b), 40))
+}
+
+/// The same hue, darker each time, until our text can be read on it. The strongest channel
+/// starts at `most`.
+priv fn readable(red: u64, green: u64, blue: u64, most: u64) -> u32 {
+    let top = std.num.max(std.num.max(std.num.max(red, green), blue), 1)
     let rgb: u32 = 0
-    for step in 0..17u64 {
-        let level = 168 - step * 8
-        let r = channel_at(red / weight, top, level)
-        let g = channel_at(green / weight, top, level)
-        let b = channel_at(blue / weight, top, level)
+    // From 255 down to 40 at most.
+    for step in 0..28u64 {
+        let level = std.num.max(most.saturating_sub(step * 8), 40)
+        let r = channel_at(red, top, level)
+        let g = channel_at(green, top, level)
+        let b = channel_at(blue, top, level)
         rgb = r << 16 | g << 8 | b
-        if ui.tokens.meets_aa(0xffffff, rgb) { break }
+        if ui.tokens.meets_aa(INK, rgb) { break }
     }
     rgb
 }

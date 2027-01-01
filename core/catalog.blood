@@ -295,6 +295,7 @@ pub fn found(json: str) -> core.music.Found fails { std.json.Bad } {
 @derive(std.Json) priv struct WireSources { sources: Option<Vec<WireImage>> }
 @derive(std.Json) priv struct WireImages { items: Option<Vec<WireSources>> }
 @derive(std.Json) priv struct WireOwner { data: Option<WireName> }
+/// A playlist, an album, an artist or a topic.
 @derive(std.Json)
 priv struct WireCard {
     uri: Option<str>
@@ -302,9 +303,18 @@ priv struct WireCard {
     images: Option<WireImages>
     @std.Json(rename: "ownerV2")
     owner: Option<WireOwner>
+    /// Only albums have these two.
+    artists: Option<WireSingers>
+    @std.Json(rename: "coverArt")
+    cover: Option<WireSources>
+    /// Only artists have these two.
+    profile: Option<WireName>
+    visuals: Option<WireVisuals>
+    /// Only topics have this.
+    data: Option<WireTile>
 }
 @derive(std.Json) priv struct WireContent { data: Option<WireCard> }
-@derive(std.Json) priv struct WireItem { content: Option<WireContent> }
+@derive(std.Json) priv struct WireItem { uri: Option<str>, content: Option<WireContent> }
 @derive(std.Json) priv struct WireItems { items: Option<Vec<Option<WireItem>>> }
 @derive(std.Json)
 priv struct WireSection {
@@ -417,17 +427,21 @@ pub fn mix_songs(json: str) -> Option<Page<core.music.Track>> {
     .Some(Page { items, sent: rows.len(), total: content.total ?? rows.len() })
 }
 
+priv fn singers(all: Option<WireSingers>) -> Vec<core.music.Link> {
+    let out: Vec<core.music.Link> = []
+    let .Some(some) = all else { return out }
+    for a in some.items ?? [] {
+        let .Some(who) = a.profile else { continue }
+        let .Some(name) = who.name else { continue }
+        out.push(core.music.Link { uri: a.uri.clone() ?? "", name: name.clone() })
+    }
+    out
+}
+
 /// `.None` for an episode, a file of the listener's own, or a song that is gone.
 priv fn mix_song_of(w: WireMixSong) -> Option<core.music.Track> {
     let uri = w.uri.clone()?
     if !(core.music.target(uri) is .Song) { return .None }
-    let artists: Vec<core.music.Link> = []
-    let singers = if w.artists is .Some(all) { all.items.clone() ?? [] } else { [] }
-    for a in singers {
-        let .Some(who) = a.profile else { continue }
-        let .Some(name) = who.name else { continue }
-        artists.push(core.music.Link { uri: a.uri.clone() ?? "", name: name.clone() })
-    }
     let (album, art) = match w.album {
         .Some(home) => (
             core.music.Link { uri: home.uri.clone() ?? "", name: home.name.clone() ?? "" },
@@ -440,7 +454,7 @@ priv fn mix_song_of(w: WireMixSong) -> Option<core.music.Track> {
     .Some(core.music.Track {
         uri,
         title: w.name.clone() ?? "Untitled",
-        artists,
+        artists: singers(w.artists),
         album,
         art,
         duration_ms: if w.length is .Some(l) { l.ms ?? 0 } else { 0 },

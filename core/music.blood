@@ -171,13 +171,58 @@ pub fn web_page(uri: str) -> Option<str> {
     .Some("$SITE${parts[1]}/${parts[2]}")
 }
 
-/// What a search finds, what an artist has made, or what the listener played.
+/// What a search finds, what an artist has made, what the listener played, or what a topic has.
 @derive(Eq, Show, std.Draw)
 pub struct Found {
     pub tracks: Vec<Track> = []
     pub albums: Vec<Collection> = []
     pub artists: Vec<Collection> = []
     pub playlists: Vec<Collection> = []
+    pub rows: Vec<Row> = []
+}
+
+/// A part of Spotify's catalogue with a page of its own, such as Jazz or the 90s. One row of such
+/// a page, in full, is a topic too.
+@derive(Eq, Show, std.Draw, std.Json)
+pub struct Topic { pub uri: str, pub name: str = "", pub rgb: u32 = 0x3a3640 }
+
+priv const TOPIC_PAGE: str = "spotify:page:"
+priv const TOPIC_ROW: str = "spotify:section:"
+
+/// Whether it leads to a page or a row, and to nothing else.
+pub fn Topic.is_known(t: Topic) -> bool { t.uri.starts_with(TOPIC_PAGE) || t.is_row() }
+
+/// Whether it is one row in full.
+pub fn Topic.is_row(t: Topic) -> bool { t.uri.starts_with(TOPIC_ROW) }
+
+/// One row on the page of a topic: things that open, or more topics.
+@derive(Eq, Show, std.Draw)
+pub struct Row {
+    pub uri: str = ""
+    pub title: str = ""
+    pub lists: Vec<Collection> = []
+    pub topics: Vec<Topic> = []
+    /// How many Spotify sent, with what we had to leave out, and how many it has.
+    pub sent: u64 = 0
+    pub total: u64 = 0
+}
+
+pub fn Row.is_empty(r: Row) -> bool { r.lists.is_empty() && r.topics.is_empty() }
+
+/// Whether Spotify has more of it.
+pub fn Row.has_more(r: Row) -> bool { r.sent < r.total && r.sent > 0 }
+
+/// Puts the `next` part behind what is there. Nothing comes twice.
+pub fn Row.extend(mut r: Row, move next: Row) {
+    for c in next.lists {
+        if !r.lists.any({ have => have.uri == c.uri }) { r.lists.push(c.clone()) }
+    }
+    for t in next.topics {
+        if !r.topics.any({ have => have.uri == t.uri }) { r.topics.push(t.clone()) }
+    }
+    r.sent = r.sent.saturating_add(next.sent)
+    // An empty part is the end, whatever Spotify said before.
+    r.total = if next.sent == 0 { r.sent } else { next.total }
 }
 
 /// Albums and singles that came out lately, the newest first.

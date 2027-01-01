@@ -150,6 +150,46 @@ priv fn from_spotify(first: u64, names: [str]) -> Vec<core.music.Collection> {
     } for i in 0..names.len]
 }
 
+/// As Spotify has them, with its own colors.
+priv const TOPICS: [(str, u32); 20] = [
+    ("Music", 0xdc148c), ("New Releases", 0x608108), ("Pop", 0x477d95), ("Hip-Hop", 0xba5d07),
+    ("Rock", 0x006450), ("Latin", 0x0d73ec), ("Charts", 0x8d67ab), ("Dance/Electronic", 0x477d95),
+    ("Mood", 0xe1118c), ("Indie", 0xe91429), ("Workout Music", 0x777777), ("Discover", 0x8d67ab),
+    ("Country", 0xd84000), ("Chill", 0xb06239), ("Sleep", 0x1e3264), ("Decades", 0xa56752),
+    ("Jazz", 0x8d67ab), ("Folk & Acoustic", 0xbc5900), ("Focus", 0xa56752), ("Classical", 0x7d4b32),
+]
+
+priv fn topics(first: u64, end: u64) -> Vec<core.music.Topic> {
+    [core.music.Topic {
+        uri: "spotify:page:$i", name: TOPICS[i].0.clone(), rgb: TOPICS[i].1,
+    } for i in first..end]
+}
+
+/// A row that goes on for a while, from `from` on.
+priv fn long_row(uri: str, from: u64, count: u64) -> core.music.Row {
+    let lists = [album(n % ALBUMS) for n in from..from + count]
+    // Each of them once, although there are only a few.
+    for i in 0..lists.len() { lists[i].uri = "spotify:album:${from + i}" }
+    core.music.Row {
+        uri: uri.clone(), title: "New albums", lists, sent: count, total: 250,
+    }
+}
+
+/// The page of the topic at `uri`.
+priv fn rows(uri: str) -> Vec<core.music.Row> {
+    let n = number(uri)
+    let playlists = from_spotify(80 + n, TOP_MIXES)
+    [
+        core.music.Row { title: "Related", topics: topics(3, 9), sent: 6, total: 6 },
+        core.music.Row {
+            uri: "spotify:section:${n + 1}", title: "Popular playlists", lists: playlists,
+            sent: 8, total: 70,
+        },
+        long_row("spotify:section:2", 0, 20),
+        core.music.Row { title: "From our editors", lists: from_spotify(40, MADE) },
+    ]
+}
+
 priv fn fits(name: str, text: str) -> bool {
     (try std.text.find_fold_from(name, text, 0)).is_ok()
 }
@@ -246,6 +286,28 @@ priv fn Stage.next(g: Stage) -> core.state.News {
     .Soloist(.Queue { upcoming: g.queue.clone(), ends: g.queue.is_empty() })
 }
 
+/// The page of a topic, or a part of one row.
+priv fn topic_news(visit: u64, uri: str, from: u64) -> core.state.News {
+    if from > 0 { return .Row { visit, from, row: long_row(uri, from, 100) } }
+    let is_row = core.music.Topic { uri: uri.clone() }.is_row()
+    let all: Vec<core.music.Row> = if is_row { [long_row(uri, 0, 100)] } else { rows(uri) }
+    .Found { visit, found: core.music.Found { rows: all } }
+}
+
+/// The page of album `n`.
+priv fn album_news(visit: u64, n: u64) -> Vec<core.state.News> {
+    let whole = album(n)
+    let tracks = songs(0, 60)
+    tracks.retain { t => t.album.uri == "spotify:album:${n % 5}" }
+    let more = albums_by(whole.by[0].uri)
+    more.retain { c => c.uri != whole.uri }
+    [
+        .About { visit, list: whole },
+        .Tracks { visit, offset: 0, tracks, more: false },
+        .More { visit, albums: more },
+    ]
+}
+
 /// Carries out one effect, except a cover, which is no news.
 pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec<core.state.News> {
     match effect {
@@ -265,6 +327,8 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         .LeaveMixes => [.Grant(.Off)]
         .LoadMixes => [.Mixes(core.music.Mixes {
             made: from_spotify(20, MADE), top: from_spotify(40, TOP_MIXES) })]
+        .LoadTopics => [.Topics(topics(0, TOPICS.len))]
+        .LoadTopic { visit, uri, from } => [topic_news(visit, uri, from)]
         .StopSignIn | .SignOut => [.Account(.SignedOut)]
         .LoadLibrary => {
             let items = library()
@@ -293,18 +357,7 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
         }
         .LoadTracks { visit, list, .. } => {
             let n = number(list.uri)
-            if list.kind() is .Album {
-                let whole = album(n)
-                let tracks = songs(0, 60)
-                tracks.retain { t => t.album.uri == "spotify:album:${n % 5}" }
-                let more = albums_by(whole.by[0].uri)
-                more.retain { c => c.uri != whole.uri }
-                return [
-                    .About { visit, list: whole },
-                    .Tracks { visit, offset: 0, tracks, more: false },
-                    .More { visit, albums: more },
-                ]
-            }
+            if list.kind() is .Album { return album_news(visit, n) }
             [.Tracks { visit, offset: 0, tracks: songs(n * 2, g.songs), more: false }]
         }
         .StartSound | .SaveKey { .. } => [.Soloist(.Auth { logged_in: true, active: true })]

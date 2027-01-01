@@ -23,6 +23,10 @@ pub struct News {
 @derive(std.Json, Eq)
 pub struct Mixed { pub next_ms: u64 = 0, pub mixes: core.music.Mixes = core.music.Mixes {} }
 
+/// What Spotify's catalogue is made of, and when to ask for it again.
+@derive(std.Json, Eq)
+pub struct Topics { pub next_ms: u64 = 0, pub topics: Vec<core.music.Topic> = [] }
+
 /// The songs of a list that only the second sign-in can read, as they were at `at_ms`.
 @derive(std.Json, Eq)
 pub struct Opened { pub uri: str, pub at_ms: u64, pub tracks: Vec<core.music.Track> }
@@ -124,6 +128,15 @@ pub fn Shelf.mixed(s: Shelf) -> Mixed needs { std.sys.Fs } {
 
 pub fn Shelf.keep_mixed(s: Shelf, mixed: Mixed) needs { std.sys.Fs, std.sys.Stdio } {
     s.write("lists/mixes.json", std.json.encode(mixed))
+}
+
+pub fn Shelf.topics(s: Shelf) -> Topics needs { std.sys.Fs } {
+    let .Some(at) = s.at else { return Topics {} }
+    read<Topics>("$at/lists/topics.json") ?? Topics {}
+}
+
+pub fn Shelf.keep_topics(s: Shelf, topics: Topics) needs { std.sys.Fs, std.sys.Stdio } {
+    s.write("lists/topics.json", std.json.encode(topics))
 }
 
 /// Those that the listener opened last, the newest first.

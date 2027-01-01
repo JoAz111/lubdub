@@ -53,11 +53,13 @@ priv fn find(s: State, uri: str) -> Option<core.music.Collection> {
     if find_in(s.playlists, uri) is .Some(c) { return .Some(c) }
     if find_in(s.mixes.made, uri) is .Some(c) { return .Some(c) }
     if find_in(s.mixes.top, uri) is .Some(c) { return .Some(c) }
+    for row in s.rows { if find_in(row.lists, uri) is .Some(c) { return .Some(c) } }
     if find_in(s.fresh.yours, uri) is .Some(c) { return .Some(c) }
     if find_in(s.fresh.all, uri) is .Some(c) { return .Some(c) }
     if s.player.track is .Some(t) && behind(t, uri) is .Some(c) { return .Some(c) }
     if s.page is .List { list } && named(list.by, uri) is .Some(c) { return .Some(c) }
     if maker(s.albums, uri) is .Some(a) { return .Some(a) }
+    for row in s.rows { if maker(row.lists, uri) is .Some(a) { return .Some(a) } }
     if maker(s.fresh.yours, uri) is .Some(a) { return .Some(a) }
     if maker(s.fresh.all, uri) is .Some(a) { return .Some(a) }
     for t in s.tracks { if behind(t, uri) is .Some(c) { return .Some(c) } }
@@ -72,6 +74,7 @@ priv fn wipe(mut s: State) {
     s.albums = []
     s.artists = []
     s.playlists = []
+    s.rows = []
     s.more = false
     s.length_ms = 0
     s.sight.y = 0.0
@@ -94,10 +97,12 @@ priv fn load(mut s: State) {
     s.asks_id = false
     s.trouble = .None
     if s.page is .Home | .Search { ask_fresh(mut s) }
+    ask_topics(mut s)
     match s.page.clone() {
         .Home => load_home(mut s)
         .Search => search(mut s)
         .Settings => s.load = .Ready
+        .Topic { topic } => load_topic(mut s, topic.uri)
         .List { list } => {
             let visit = s.visit
             if list.kind() is .Artist && recall(mut s, list.uri).is_some() { return }
@@ -162,6 +167,7 @@ priv fn set_query(mut s: State, move text: str) {
     s.query = text
     s.asks_id = false
     if !(s.page is .Search) { turn_to(mut s, .Search) }
+    ask_topics(mut s)
     if s.query.trim().is_empty() { wipe(mut s) } else {
         s.search_by_ms = .Some(s.now_ms + TYPING_MS)
     }
@@ -237,6 +243,7 @@ priv fn key_of(s: State) -> str {
         .Settings => "settings"
         // No address starts like this.
         .Search => "search:${s.asked}"
+        .Topic { topic } => topic.uri.clone()
         .List { list } => list.uri.clone()
     }
 }
@@ -270,10 +277,11 @@ priv fn add_about(mut s: State, move list: core.music.Collection) {
 }
 
 priv fn show(mut s: State, move found: core.music.Found) {
-    let core.music.Found { tracks, albums, artists, playlists } = move found
+    let core.music.Found { tracks, albums, artists, playlists, rows } = move found
     s.albums = albums
     s.artists = artists
     s.playlists = playlists
+    s.rows = rows
     part_mixes(mut s)
     add_tracks(mut s, 0, tracks, false)
 }

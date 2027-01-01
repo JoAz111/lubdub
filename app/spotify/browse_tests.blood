@@ -1,0 +1,107 @@
+/// Spotify's catalogue, from a Spotify that is only pretended.
+namespace app.library
+
+/// What the server of Spotify's own apps says to one of the three questions.
+priv fn catalogue(ask: str) -> str {
+    let plate = "{\"cardRepresentation\":{\"title\":{\"transformedLabel\":\"Jazz\"}}}"
+    let topic = "{\"uri\":\"spotify:page:j\",\"content\":{\"data\":{\"data\":$plate}}}"
+    if ask.contains("browseAll") {
+        let row = "{\"sectionItems\":{\"items\":[$topic]}}"
+        return "{\"data\":{\"browseStart\":{\"sections\":{\"items\":[$row]}}}}"
+    }
+    let from = std.num.parse_u64(ask.split("\"offset\":")[1].split(",")[0]) ?? 0
+    let all = ["{\"content\":{\"data\":{\"uri\":\"spotify:album:$i\",\"name\":\"A\"}}}"
+        for i in from..std.num.min(from + ROW_PART, 130)]
+    let items = "{\"totalCount\":130,\"items\":[${std.text.join(all, ",")}]}"
+    let row = "{\"uri\":\"spotify:section:r\",\"sectionItems\":$items}"
+    if ask.contains("browseSection") { return "{\"data\":{\"browseSection\":$row}}" }
+    "{\"data\":{\"browse\":{\"sections\":{\"items\":[$row]}}}}"
+}
+
+/// Of each time that topics came: how many.
+priv fn topics_in(news: Vec<core.state.News>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in news { if n is .Topics(all) { out.push(all.len()) } }
+    out
+}
+
+priv fn topic(uri: str, from: u64) -> Job { .Topic { visit: 1, uri: uri.clone(), from } }
+
+test "the topics are asked for once in three days, also after a restart" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        assert topics_in(g.does([.Topics])) == [0, 1] && g.pages() == 1
+        for _ in 0..5 {
+            std.sys.Clock.sleep(std.time.seconds(12 * 3_600))
+            assert topics_in(g.does([.FindAccount, .Topics])) == [1]
+        }
+        assert g.pages() == 0
+        std.sys.Clock.sleep(std.time.seconds(13 * 3_600))
+        // The same ones need not be drawn again.
+        assert topics_in(g.does([.Topics])) == [1] && g.pages() == 1
+        let _ = g.does([.LeaveMixes])
+        assert g.shelf.topics() == app.shelf.Topics {}
+        assert g.does([.Topics]).is_empty() && g.pages() == 0
+    }
+}
+
+test "whatever Spotify answers, the saved topics stay and nobody is told" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        let _ = g.does([.Topics])
+        for (status, body, wait_s, pause_s) in [
+            (412u64, "", 0u64, 1_800i64), (200, r#"{"errors":[]}"#, 0, 1_800), (200, "<", 0, 1_800),
+            (429, "", 25_320, 25_320),
+        ] {
+            std.sys.Clock.sleep(std.time.seconds(4 * 86_400))
+            g.set { mut p =>
+                p.first_page = .Some(app.Answer { status, body: body.clone(), wait_s })
+            }
+            let _ = g.asked()
+            let news = g.does([.Topics])
+            assert topics_in(news) == [1] && news.len() == 1 && g.pages() == 1
+            std.sys.Clock.sleep(std.time.seconds(pause_s - 60))
+            let _ = g.does([.Topics])
+            assert g.pages() == 0
+        }
+    }
+}
+
+test "a page and each part of a row cost one request" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        let _ = g.asked()
+        let page = g.does([topic("spotify:page:j", 0)])
+        assert page.len() == 1 && page[0] is .Found { visit: 1, found } && found.rows.len() == 1
+        let first = g.does([topic("spotify:section:r", 0)])
+        assert first[0] is .Found { found, .. } && found.rows[0].sent == 100
+        let rest = g.does([topic("spotify:section:r", 100)])
+        assert rest == [core.state.News.Row { visit: 1, from: 100, row: core.music.Row {
+            uri: "spotify:section:r", sent: 30, total: 130,
+            lists: [core.music.Collection { uri: "spotify:album:$i", title: "A" }
+                for i in 100..130u64],
+        } }]
+        assert g.pages() == 3
+    }
+}
+
+test "a topic that does not come never ends the first sign-in" {
+    provide { Alone } {
+        let g = joined()
+        defer g.end()
+        g.set { mut p => p.first_page = .Some(app.Answer { status: 412 }) }
+        let refused = core.state.News.Trouble(.Refused { status: 403 })
+        assert g.does([topic("spotify:page:j", 0)]) == [refused.clone()]
+        // Spotify ends the second sign-in.
+        g.set { mut p =>
+            p.first_page = .None
+            p.mixes_valid = 9
+        }
+        let news = g.does([topic("spotify:page:j", 0), topic("spotify:page:j", 0)])
+        assert news.contains(core.state.News.Grant(.Off)) && news.contains(refused)
+        assert !news.any({ n => n is .Trouble(.Expired) | .Account(_) })
+    }
+}

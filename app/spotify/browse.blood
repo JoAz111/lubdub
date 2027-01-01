@@ -1,0 +1,125 @@
+/// Spotify's whole catalogue, by topic. It comes from the same server as the mixes, through the
+/// second sign-in, and everything that `mixes.blood` says about that is true here.
+namespace app.library
+
+/// The hashes by which Spotify knows the three questions: for all topics, for the page of one, and
+/// for a part of one row.
+priv const TOPICS_HASH: str = "dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"
+priv const TOPIC_HASH: str = "b59fec47e2f28e739e0932e3213132c4feea2d7b0c931872d7d636e83f9d4796"
+priv const ROW_HASH: str = "aedbffb7d84e1d6cad0f77800c8d5d1e489044dc269e9ffe445a55ee2a9b1247"
+/// Spotify wants to know which of its apps asks.
+priv const ASKER: str = r#""browseEndUserIntegration":"INTEGRATION_WEB_PLAYER""#
+/// How many rows one page has at most, and how many things come with each. More than a wide window
+/// shows on one line.
+priv const TOPIC_ROWS: u64 = 20
+priv const TOPIC_CARDS: u64 = 20
+/// How much of one row comes at once.
+priv const ROW_PART: u64 = 100
+
+/// They change a few times a year.
+priv const TOPICS_FRESH_MS: u64 = 3 * 24 * 60 * MINUTE_MS
+
+/// The saved topics at once, and then those of today, unless we asked a short time ago. An error
+/// only means that the saved ones stay.
+priv fn load_topics(d: Desk, shelf: app.shelf.Shelf) needs { Tools } {
+    if mixes_grant(d) is .Off { return }
+    let now_ms = wall_ms()
+    let have = shelf.topics()
+    post(.Topics(have.topics.clone()))
+    if now_ms < have.next_ms && have.next_ms - now_ms <= TOPICS_FRESH_MS { return }
+    // Saved first, so that a restart does not make us ask again at once.
+    keep_topics(d, shelf, app.shelf.Topics { next_ms: now_ms + MIXES_AGAIN_MS, ..have.clone() })
+    let got = try app.session.send(d.mixes, [topics_question()])
+    let topics = match got {
+        .Ok(all) => core.catalog.topics(all[0]) ?? []
+        .Err(why) => {
+            std.sys.Stdio.eprintln("lubdub: the topics did not come: ${why.advice()}")
+            match why {
+                .Busy { minutes } => keep_topics(d, shelf, app.shelf.Topics {
+                    next_ms: now_ms + std.num.max(minutes * MINUTE_MS, MIXES_AGAIN_MS),
+                    ..have
+                })
+                // Spotify was not asked.
+                .Offline => keep_topics(d, shelf, have)
+                _ => if mixes_grant(d) is .Off { let _ = leave_mixes(d, shelf) }
+            }
+            return
+        }
+    }
+    if topics.is_empty() {
+        std.sys.Stdio.eprintln("lubdub: Spotify sent no topics")
+        return
+    }
+    if keep_topics(d, shelf, app.shelf.Topics {
+        next_ms: now_ms + TOPICS_FRESH_MS, topics: topics.clone(),
+    }) && topics != have.topics { post(.Topics(topics)) }
+}
+
+/// Says whether they were kept. Whoever left meanwhile leaves nothing behind.
+priv fn keep_topics(d: Desk, shelf: app.shelf.Shelf, topics: app.shelf.Topics) -> bool
+    needs { Tools }
+{
+    d.mixes.with { mut s =>
+        if s.is_signed_in() { shelf.keep_topics(topics) }
+        s.is_signed_in()
+    }
+}
+
+/// The page of the topic at `uri`, or a part of the row there.
+priv fn load_topic(d: Desk, shelf: app.shelf.Shelf, visit: u64, uri: str, from: u64)
+    needs { Tools } fails { core.account.Trouble }
+{
+    // Only the newest visit counts.
+    if d.is_wanted_elsewhere(.Tracks) { return }
+    let is_row = core.music.Topic { uri: uri.clone() }.is_row()
+    let ask = if is_row { row_question(uri, from) } else { topic_question(uri) }
+    let json = match try app.session.send(d.mixes, [ask]) {
+        .Ok(all) => all[0].clone()
+        .Err(why) => {
+            std.sys.Stdio.eprintln("lubdub: $uri did not come: ${why.advice()}")
+            if mixes_grant(d) is .Off { let _ = leave_mixes(d, shelf) }
+            match why {
+                .Offline | .Busy { .. } => fail why
+                // The page says so. The first sign-in is not to blame.
+                _ => fail .Refused { status: 403 }
+            }
+        }
+    }
+    if !is_row {
+        let .Some(rows) = core.catalog.topic_page(json) else { fail .Garbled }
+        post(.Found { visit, found: core.music.Found { rows } })
+        return
+    }
+    let .Some(row) = core.catalog.topic_row(json) else { fail .Garbled }
+    if from > 0 { post(.Row { visit, from, row }) }
+    else { post(.Found { visit, found: core.music.Found { rows: [row] } }) }
+}
+
+priv fn topics_question() -> app.Request {
+    let what = "\"pagePagination\":${part(0, 10)},\"sectionPagination\":${part(0, 99)}"
+    browse_question("browseAll", TOPICS_HASH, what)
+}
+
+priv fn topic_question(uri: str) -> app.Request {
+    let (rows, cards) = (part(0, TOPIC_ROWS), part(0, TOPIC_CARDS))
+    let what = "\"uri\":${std.json.encode(uri)},\"pagePagination\":$rows"
+    browse_question("browsePage", TOPIC_HASH, "$what,\"sectionPagination\":$cards,$NO_RATINGS")
+}
+
+priv fn row_question(uri: str, from: u64) -> app.Request {
+    let what = "\"uri\":${std.json.encode(uri)},\"pagination\":${part(from, ROW_PART)}"
+    browse_question("browseSection", ROW_HASH, "$what,$NO_RATINGS")
+}
+
+/// About podcasts, but both questions need an answer to it.
+priv const NO_RATINGS: str = r#""includeEpisodeContentRatingsV2":false"#
+
+priv fn part(offset: u64, limit: u64) -> str { "{\"offset\":$offset,\"limit\":$limit}" }
+
+priv fn browse_question(name: str, hash: str, what: str) -> app.Request {
+    let known = "{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"$hash\"}}"
+    let body = "\"operationName\":\"$name\",\"variables\":{$what,$ASKER}"
+    app.Request {
+        url: APPS_SERVER, method: .Post, body: "{$body,\"extensions\":$known}", nameless: true,
+    }
+}

@@ -593,6 +593,7 @@ priv fn any_news(mut t: std.Tape, visit: u64) -> News {
         .About { list, .. } => .About { visit: page, list }
         .More { albums, .. } => .More { visit: page, albums }
         .Found { found, .. } => .Found { visit: page, found }
+        .Row { from, row, .. } => .Row { visit: page, from: from % 8, row }
         other => other
     }
 }

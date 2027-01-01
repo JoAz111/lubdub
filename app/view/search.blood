@@ -26,6 +26,8 @@ priv fn search_field(s: core.state.State, width: f32, mut v: ui.View<core.state.
 /// How many songs come before the cards. The others follow behind them.
 priv const FIRST_SONGS: u64 = 5
 priv const CARD: f32 = 150.0
+/// With the names below the cover.
+priv const CARD_H: f32 = CARD + 50.0
 priv const CARD_GAP: f32 = 20.0
 priv const HEADING_H: f32 = 44.0
 
@@ -40,6 +42,25 @@ priv fn heading(mut v: ui.View<core.state.Msg>, key: str, text: str, width: f32)
     }
 }
 
+/// The same, with a button at its right end when there is `more`.
+priv fn heading_with(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    text: str,
+    width: f32,
+    more: Option<(str, core.state.Msg)>,
+) {
+    v.row(key, ui.Box { w: .Fixed(width), h: .Hug, align: .End }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            heading(mut v, "h", text, width - 100.0)
+        }
+        let .Some((label, msg)) = more else { return }
+        v.row("more", ui.Box { w: .Hug, h: .Fixed(HEADING_H), align: .Center }) { mut v =>
+            quiet_button(mut v, "b", label, app.look.FAINT, msg.clone())
+        }
+    }
+}
+
 /// A cover with a name, which opens. Nothing is drawn over the cover, not even under the pointer.
 priv fn card(
     s: core.state.State,
@@ -48,7 +69,7 @@ priv fn card(
     mut v: ui.View<core.state.Msg>,
     mut places: Places,
 ) {
-    v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD + 50.0), gap: 2.0 }) { mut v =>
+    v.col_ix(i, ui.Box { w: .Fixed(CARD), h: .Fixed(CARD_H), gap: 2.0 }) { mut v =>
         v.on_click(.Open { uri: c.uri.clone() })
         if c.uri == core.music.LIKED { heart(mut v, CARD, app.look.RADIUS) } else {
             cover(mut v, s, "art", c.art, "", CARD, app.look.RADIUS, mut places)
@@ -88,6 +109,13 @@ priv fn across(width: f32) -> u64 {
     std.num.max(((width + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
 }
 
+/// The space between `across` cards that reach from edge to edge.
+priv fn card_gap(width: f32, across: u64) -> f32 {
+    if across == 1 { CARD_GAP } else {
+        (width - across.to_f32() * CARD) / (across - 1).to_f32()
+    }
+}
+
 /// `all` side by side, on at most `rows` lines that reach from edge to edge.
 priv fn card_lines(
     s: core.state.State,
@@ -99,9 +127,7 @@ priv fn card_lines(
     mut places: Places,
 ) {
     let across = across(width)
-    let gap = if across == 1 { CARD_GAP } else {
-        (width - across.to_f32() * CARD) / (across - 1).to_f32()
-    }
+    let gap = card_gap(width, across)
     v.col(key, ui.Box { w: .Fixed(width), h: .Hug, gap: app.look.WIDE }) { mut v =>
         for row in 0..std.num.min((all.len() + across - 1) / across, rows) {
             v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
@@ -183,8 +209,14 @@ priv fn search_page(
             }
             if s.query.trim().is_empty() {
                 // Before there is a question, whatever is new.
-                cards(s, NEW_FROM_YOURS, s.fresh.yours, .None, 1, width, mut v, mut places)
-                cards(s, "Just released", s.fresh.all, .None, MANY, width, mut v, mut places)
+                if s.topics.is_empty() {
+                    cards(s, NEW_FROM_YOURS, s.fresh.yours, .None, 1, width, mut v, mut places)
+                    cards(s, "Just released", s.fresh.all, .None, MANY, width, mut v, mut places)
+                } else {
+                    cards(s, "Just released", s.fresh.all, .None, 1, width, mut v, mut places)
+                    heading(mut v, "topics-head", "Browse all", width)
+                    tiles("topics", s.topics, MANY, width, mut v)
+                }
             }
             found(s, width, mut v, mut places)
             if hint(s) is .Some(text) {

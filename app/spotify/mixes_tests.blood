@@ -26,7 +26,7 @@ priv fn joined() -> Stage needs { Alone } {
 }
 
 /// How often Spotify's first page was asked since the last look.
-priv fn Stage.pages(g: Stage) -> u64 { g.asked().count({ a => a == APPS_SERVER }) }
+pub fn Stage.pages(g: Stage) -> u64 { g.asked().count({ a => a == APPS_SERVER }) }
 
 test "without the second sign-in, nobody asks for mixes" {
     provide { Alone } {

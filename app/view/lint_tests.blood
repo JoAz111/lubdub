@@ -88,3 +88,26 @@ test "every page is laid out well and can be read, in every size" {
     all.append_move(flaws(s.clone(), "nothing playing"))
     assert std.text.join(all, "\n") == ""
 }
+
+test "the catalogue is laid out well and can be read, in every size" {
+    let (s, stage) = house()
+    let all: Vec<str> = []
+    core.state.update(mut s, .Find)
+    settle(mut s, mut stage)
+    assert s.topics.len() > 12
+    let other = s.clone()
+    other.topics = []
+    all.append_move(flaws(other, "empty search without topics"))
+    for uri in ["spotify:page:9", "spotify:section:2"] {
+        let topic = core.music.Topic { uri: uri.clone(), name: "Folk & Acoustic" }
+        core.state.update(mut s, .Browse { topic })
+        all.append_move(flaws(s.clone(), "$uri, which loads"))
+        settle(mut s, mut stage)
+        assert s.rows.len() > 0
+        all.append_move(flaws(s.clone(), uri))
+        // To the end of it, where the button for more is.
+        s.sight.y = 90_000.0
+        all.append_move(flaws(s.clone(), "the end of $uri"))
+    }
+    assert std.text.join(all, "\n") == ""
+}

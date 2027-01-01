@@ -1,0 +1,79 @@
+namespace core.state
+
+priv fn topic(uri: str) -> core.music.Topic { core.music.Topic { uri: uri.clone(), name: "Jazz" } }
+
+priv fn part(from: u64, count: u64) -> core.music.Row {
+    core.music.Row {
+        uri: "spotify:section:1", sent: count, total: 250,
+        lists: [core.music.Collection { uri: "spotify:album:$i", title: "Album $i" }
+            for i in from..from + count],
+    }
+}
+
+/// Signed in twice, and with nothing left to do.
+priv fn joined() -> State { State { account: .SignedIn, grant: .On, now_ms: 1_000 } }
+
+test "the topics are asked for where they show, and leave with the second sign-in" {
+    let s = State { account: .SignedIn, now_ms: 1_000 }
+    update(mut s, .Find)
+    assert !s.outbox.contains(Effect.LoadTopics)
+    receive(mut s, .Topics([topic("spotify:page:1")]))
+    assert s.topics.is_empty()
+    receive(mut s, .Grant(.On))
+    assert s.outbox.contains(Effect.LoadTopics)
+    receive(mut s, .Topics([topic("spotify:page:1")]))
+    s.outbox = []
+    for _ in 0..3 {
+        update(mut s, .ShowHome)
+        update(mut s, .Find)
+        update(mut s, .SearchText { text: "a" })
+        update(mut s, .SearchText { text: "" })
+    }
+    assert !s.outbox.contains(Effect.LoadTopics) && s.topics.len() == 1
+    receive(mut s, .Grant(.Off))
+    assert s.topics.is_empty() && s.account is .SignedIn
+}
+
+test "a topic opens once, is remembered on the way back, and is renewed when old" {
+    let s = joined()
+    for _ in 0..2 { update(mut s, .Browse { topic: topic("spotify:page:1") }) }
+    let visit = s.visit
+    assert s.outbox == [Effect.LoadTopic { visit, uri: "spotify:page:1", from: 0 }]
+    receive(mut s, .Found { visit, found: core.music.Found { rows: [part(0, 20)] } })
+    // An album on the page opens with the name it has there.
+    update(mut s, .Open { uri: "spotify:album:3" })
+    assert s.page is .List { list } && list.title == "Album 3" && s.rows.is_empty()
+    s.outbox = []
+    update(mut s, .Back)
+    assert s.rows.len() == 1 && s.load is .Ready && s.outbox.is_empty()
+    update(mut s, .ShowSettings)
+    s.now_ms += TOPIC_FRESH_MS
+    update(mut s, .Back)
+    assert s.rows.len() == 1 && s.outbox.len() == 1
+    // Nothing else is a topic, whatever the window or Spotify says.
+    update(mut s, .Browse { topic: topic("https://example.com") })
+    assert s.page is .Topic { topic: t } && t.uri == "spotify:page:1"
+}
+
+test "a row goes on part by part, with one request for each press" {
+    let s = joined()
+    update(mut s, .Browse { topic: topic("spotify:section:1") })
+    let visit = s.visit
+    receive(mut s, .Found { visit, found: core.music.Found { rows: [part(0, 100)] } })
+    s.outbox = []
+    for _ in 0..3 { update(mut s, .ShowMore) }
+    assert s.outbox == [Effect.LoadTopic { visit, uri: "spotify:section:1", from: 100 }]
+    // It did not come, so the listener can press again.
+    receive(mut s, .LoadFailed { visit })
+    assert !s.more && s.load is .Ready && s.rows[0].lists.len() == 100
+    update(mut s, .ShowMore)
+    s.sight.y = 900.0
+    for _ in 0..2 { receive(mut s, .Row { visit, from: 100, row: part(100, 100) }) }
+    assert s.rows[0].lists.len() == 200 && !s.more && s.sight.y == 900.0
+    update(mut s, .ShowMore)
+    receive(mut s, .Row { visit, from: 200, row: part(200, 50) })
+    assert !s.goes_on()
+    s.outbox = []
+    update(mut s, .ShowMore)
+    assert s.outbox.is_empty()
+}

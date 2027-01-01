@@ -176,6 +176,14 @@ The Web API no longer has a list of new albums, and never lists Discover Weekly 
   refuses. They are asked for when such a list is opened, 100 at a time. The last 30 lists are saved
   in `lists/opened.json` for two hours. Without the second sign-in, the page says that Spotify did
   not send the songs, and the list can still be played.
+- **Browse** (`app/spotify/browse.blood`) is Spotify's whole catalogue, from that server too. The
+  Web API no longer has any of it. An empty search shows the topics, such as Jazz. A topic has a page
+  of rows, and a row opens in full: playlists, albums, artists or more topics. Podcasts and books are
+  left out.
+- The topics cost one request in three days, and are saved in `lists/topics.json`. A page costs one,
+  and a row one for each 100 things, when the listener asks for more. The last 20 pages are kept
+  until Lubdub quits, and asked for again after two hours, since some have a part for each listener.
+- A row may have a thousand covers, so only the lines near the eye are described.
 
 ## Settings
 
