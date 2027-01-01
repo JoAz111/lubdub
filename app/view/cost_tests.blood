@@ -50,6 +50,24 @@ priv fn draw_home(s: core.state.State, mut w: ui.Scene<core.state.Msg>, mut sh: 
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 
+/// The window listens for a double click at its top, so every move of the pointer asks it too.
+@budget(max_steps: 75_000, max_heap_allocs: 0)
+priv fn move_pointer(mut w: ui.Scene<core.state.Msg>, mut s: core.state.State, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, draw, on)
+}
+
+test "a move of the pointer costs far less than a frame" {
+    let s = large(10_000)
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for i in 0..40 {
+        let far = i.to_f32() * 15.0
+        move_pointer(mut w, mut s, 300.0 + far, 10.0 + far)
+    }
+    assert s.outbox.is_empty()
+}
+
 priv fn hold_cheap(s: core.state.State) {
     let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
     let sh = ui.FakeShell {}

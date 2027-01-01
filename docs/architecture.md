@@ -204,6 +204,12 @@ brings it back, and Cmd+Q ends it. Blood can hide a window too, but it cannot te
 from Cmd+Q yet, and does not show the window again. So `app.panel` gives the button the action of
 Cmd+H, and macOS does the rest. In the settings, the button can end Lubdub instead. On Linux and Windows, closing the window ends Lubdub.
 
+A double click at the top of the window makes it as large as the screen, or as it was. On a Mac our
+picture reaches up to the window buttons, so the system's title bar does not hear that click. The
+view tells it from a click on a button, and `app.panel` then does what the listener chose in the
+System Settings: zoom, minimize or nothing. Each move of the pointer now asks the window too, which
+takes under a hundredth of a frame.
+
 Linux has MPRIS over D-Bus and Windows has System Media Transport Controls for the same purpose.
 Both fit behind the same service, `app.panel.Panel`, and are not built.
 

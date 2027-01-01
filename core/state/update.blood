@@ -251,6 +251,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .ShowHome => show_home(mut s)
         .ShowSettings => show_settings(mut s)
         .Choose { choice } => choose(mut s, choice)
+        .Zoom => send(mut s, .Zoom)
         .OpenSource => send(mut s, .OpenPage { url: core.settings.SOURCE.clone() })
         .Since { range } => since(mut s, range)
         .Unfold { row } => unfold(mut s, row)

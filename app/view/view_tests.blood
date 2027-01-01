@@ -37,6 +37,50 @@ priv fn press(mut w: ui.Scene<core.state.Msg>, mut s: core.state.State, id: ui.I
     w.input_with(mut s, .Up { x, y }, draw, on)
 }
 
+/// Two quick clicks at a place. Returns how often the window was asked to change its size.
+priv fn double_click(
+    mut w: ui.Scene<core.state.Msg>,
+    mut s: core.state.State,
+    x: f32,
+    y: f32,
+) -> u64 {
+    for _ in 0..2 {
+        w.input_with(mut s, .Down { x, y }, draw, on)
+        w.input_with(mut s, .Up { x, y }, draw, on)
+    }
+    let asked: u64 = 0
+    for effect in s.outbox { if effect is .Zoom { asked += 1 } }
+    asked
+}
+
+test "a double click at the top changes the size of the window, unless it hits a button" {
+    let (s, stage) = house()
+    core.state.update(mut s, .Open { uri: "demo:list:0" })
+    settle(mut s, mut stage)
+    let fresh = s.clone()
+    for (x, y, want) in [(700.0f32, 10.0f32, 1u64), (120.0, 26.0, 1), (700.0, 60.0, 0)] {
+        s = fresh.clone()
+        let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert double_click(mut w, mut s, x, y) == want
+        // The keys still go where they went before.
+        let plays = s.player.is_playing()
+        strike(mut w, mut s, .Space)
+        settle(mut s, mut stage)
+        assert s.player.is_playing() != plays
+    }
+    s = fresh.clone()
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let lights = ui.key("window").child("root").child("top").child("side").child("lights")
+    let r = w.rect_of(lights.child("settings").child("hit")) ?? ui.Rect.zero()
+    assert r.w > 0.0 && r.y < app.look.HEAD_H
+    assert double_click(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0) == 0
+    assert s.page is .Settings
+}
+
 priv fn bar_part(a: str, b: str) -> ui.Id {
     let bar = ui.key("window").child("root").child("bar")
     bar.child("in").child("middle").child(a).child(b).child("hit")

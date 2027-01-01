@@ -84,6 +84,13 @@ pub extern service Windows {
     @objc("standardWindowButton:") fn button(window: Obj, which: u64) -> Option<Obj>
     @objc("setTarget:") fn set_target(button: Obj, target: Obj)
     @objc("setAction:") fn set_action(button: Obj, action: objc.ObjcSel)
+    @objc("mainWindow") fn main(app: Obj) -> Option<Obj>
+    @objc("styleMask") fn style(window: Obj) -> u64
+    @objc("performSelector:withObject:afterDelay:")
+    fn soon(window: Obj, what: objc.ObjcSel, with: Option<Obj>, delay_s: f64)
+    @objc_class("NSUserDefaults") fn choices_class() -> objc.ObjcClass
+    @objc("standardUserDefaults") fn choices(c: objc.ObjcClass) -> Option<Obj>
+    @objc("stringForKey:") fn choice(choices: Obj, name: Obj) -> Option<Obj>
 }
 
 pub bundle Apple = {
@@ -144,6 +151,31 @@ pub fn stay(on: bool) needs { Apple } {
             Windows.set_action(button, action)
         }
     }
+}
+
+/// `NSWindowStyleMaskFullScreen`
+priv const FULL_SCREEN: u64 = 1 << 14
+
+/// What a double click on a title bar does is a choice in the System Settings. AppKit would follow
+/// it, but our window has no title bar that could hear the click.
+pub fn zoom() needs { Apple } {
+    objc.with_autorelease_pool() {
+        let .Some(app) = Windows.app(Windows.app_class()) else { return }
+        let .Some(window) = Windows.main(app) else { return }
+        if Windows.style(window) & FULL_SCREEN != 0 || chose("None") { return }
+        let what = if chose("Minimize") { c"performMiniaturize:" } else { c"performZoom:" }
+        // Not now: the window draws itself while it grows only when macOS is at work, and we are.
+        Windows.soon(window, objc.Runtime.sel_register(what), .None, 0.0)
+    }
+}
+
+/// Whether the listener chose `what` for a double click. Most never chose, and get a zoom.
+priv fn chose(what: str) -> bool needs { Apple } {
+    let .Some(choices) = Windows.choices(Windows.choices_class()) else { return false }
+    let .Some(name) = text("AppleActionOnDoubleClick") else { return false }
+    let .Some(choice) = Windows.choice(choices, name) else { return false }
+    let .Some(wanted) = text(what) else { return false }
+    Things.is_equal(choice, wanted)
 }
 
 priv fn answer(command: Option<Obj>, key: core.player.Key, road: app.panel.Road, window: u64)

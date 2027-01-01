@@ -22,6 +22,9 @@ Package {
             // The red button. See `app.panel.mac.stay`.
             "sharedApplication", "windows", "count", "objectAtIndex:", "standardWindowButton:",
             "setTarget:", "setAction:",
+            // A double click at the top. See `app.panel.mac.zoom`.
+            "mainWindow", "styleMask", "performSelector:withObject:afterDelay:",
+            "standardUserDefaults", "stringForKey:",
         ]
         macos: Link { frameworks: ["AppKit", "Foundation", "MediaPlayer"] }
     }

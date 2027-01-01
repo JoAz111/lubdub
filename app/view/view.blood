@@ -365,7 +365,14 @@ pub fn describe(s: core.state.State, mut v: ui.View<core.state.Msg>) -> Places {
         whole(s, mut v, mut places)
         menu(s, mut v)
     }
+    v.on_input() { move e => if is_title_click(e) { .Send(.Zoom) } else { .Pass } }
     places
+}
+
+/// A double click where other apps have their title bar. What can be pressed there hears its own
+/// clicks, and they never get here.
+priv fn is_title_click(e: ui.InputEvent) -> bool {
+    e.kind is .Down { button: .Left, clicks } && clicks % 2 == 0 && e.y < app.look.HEAD_H
 }
 
 /// The keys that work everywhere.

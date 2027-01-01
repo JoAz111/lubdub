@@ -3,6 +3,7 @@ namespace app
 pub layer app.panel.Panel.Silent: app.panel.Panel {
     fn stay(_on: bool) {}
     fn open(_window: u64) {}
+    fn zoom() {}
     fn keys() -> Vec<core.player.Key> { [] }
     fn show(_shown: Option<core.player.Shown>) {}
     fn paint(_art: str, move _cover: image.Image) {}

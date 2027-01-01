@@ -7,6 +7,9 @@ pub service Panel {
     fn open(window: u64)
     /// Whether closing the window only hides it. Where nothing could bring it back, it never does.
     fn stay(on: bool)
+    /// Makes the window as large as the screen, or as it was. Call it after a double click at its
+    /// top. Linux and Windows do that by themselves.
+    fn zoom()
     /// The presses since the last call.
     fn keys() -> Vec<core.player.Key>
     /// Tells the system what plays now. It moves the clock by itself from there.
@@ -84,6 +87,7 @@ pub layer Panel.System(road: Option<Road>): Panel needs { app.panel.mac.Apple, P
         }
     }
     fn stay(on: bool) { if std.os.target() is .MacOs { app.panel.mac.stay(on) } }
+    fn zoom() { if std.os.target() is .MacOs { app.panel.mac.zoom() } }
     fn keys() -> Vec<core.player.Key> {
         let out: Vec<core.player.Key> = []
         if std.os.target() is .MacOs && road is .Some(r) {

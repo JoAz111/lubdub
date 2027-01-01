@@ -51,6 +51,8 @@ pub enum Msg {
     ShowHome
     ShowSettings
     Choose { choice: core.settings.Choice }
+    /// A double click at the top of the window, where others have a title bar.
+    Zoom
     /// Shows where the source is.
     OpenSource
     /// How far back the favourites on the first page go.
@@ -132,6 +134,8 @@ pub enum Effect {
     Tune { settings: core.settings.Settings }
     /// Whether closing the window leaves the music alone.
     Stay { on: bool }
+    /// Makes the window as large as the screen, or as it was.
+    Zoom
     /// Shows a web page in the browser.
     OpenPage { url: str }
 }

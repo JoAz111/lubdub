@@ -76,6 +76,7 @@ pub layer Outside.Live(
             .Tune { settings } => link.tell(.Tune { settings })
             .KeepSettings { settings } => library.tell(.KeepSettings { settings })
             .Stay { on } => app.panel.Panel.stay(on)
+            .Zoom => app.panel.Panel.zoom()
             .SaveKey { key } => link.tell(.SaveKey { key })
             .Show { shown } => app.panel.Panel.show(shown)
             // The address is not printed: one for a sign-in is nobody else's business.
