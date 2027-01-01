@@ -372,7 +372,7 @@ pub fn describe(s: core.state.State, mut v: ui.View<core.state.Msg>) -> Places {
 priv fn shortcuts(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let cmd = ui.Mods { cmd: true }
     // Without sound there is nothing to pause, and the space belongs to the field for the key.
-    if s.sound is .Ready && !s.asks_id { v.key(.Char { ch: ' ' }, ui.Mods {}, .Toggle) }
+    if s.sound is .Ready && !s.asks_id { v.key(.Space, ui.Mods {}, .Toggle) }
     v.key(.Right, cmd, .Next)
     v.key(.Char { ch: 'f' }, cmd, .Find)
     v.key(.Char { ch: 'k' }, cmd, .Find)
