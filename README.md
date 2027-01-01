@@ -36,6 +36,7 @@ lossless.
 - **Search:** songs, artists, albums and playlists, and with the mixes turned on, all of Spotify by genre
   and mood
 - **Hearts:** like a song, save an album, follow an artist
+- **Spotify Connect:** play on your phone, a speaker or a TV, and control it from here
 - **On a Mac:** the media keys, and the player in the menu bar
 
 Not there yet: editing playlists and the queue, lyrics, podcasts, and an installer.

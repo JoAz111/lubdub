@@ -1,0 +1,315 @@
+/// Spotify Connect: playing on another device of the listener, and controlling it from here.
+///
+/// Soloist knows only about itself. So while another device plays, the Web API says what it does,
+/// and [[State.player]] is about that one. It tells us nothing by itself, so we ask: after each
+/// press, at the end of each song, and now and then between them.
+namespace core.state
+
+/// What a song may play without us asking how it goes.
+pub const ASK_MS: u64 = 60_000
+/// No question comes sooner after the last one, unless the listener pressed something.
+pub const ASK_LEAST_MS: u64 = 3_000
+/// How often we ask about one that is paused, or that gave no answer.
+pub const ASK_IDLE_MS: u64 = 60_000
+/// After so many of those in a row, we wait for a press.
+pub const ASK_IDLE_MAX: u64 = 10
+/// Spotify needs a moment after the end of a song.
+priv const ASK_AFTER_MS: u64 = 800
+/// So long after a move, answers may still be from before it.
+pub const SETTLE_MS: u64 = 8_000
+/// A volume is sent once the hand rests this long. Each one is a request.
+pub const VOLUME_MS: u64 = 250
+
+/// What the Web API is asked about other devices.
+@derive(Eq, Show)
+pub enum ConnectAsk {
+    Devices
+    /// What plays on another device, if anything does.
+    Away
+    /// What comes next there.
+    Queue
+    /// Goes on with the song on `device`, which starts when it `plays`.
+    Move { device: str, plays: bool }
+    /// A press, for a device other than this computer.
+    Tell { device: str, command: core.soloist.Command }
+}
+
+@derive(Eq, Show, std.Draw)
+pub enum ConnectNews {
+    Devices(Vec<core.player.Device>)
+    NoDevices
+    /// What plays on another device. `.None` when this computer is the one, or none is.
+    Away(Option<core.player.Away>)
+    /// We could not find out.
+    NoAway
+    Queue(Vec<core.music.Track>)
+    /// The song stayed where it was.
+    NotMoved
+}
+
+pub struct Connect {
+    /// The device that plays instead of this computer.
+    pub away: Option<core.player.Device> = .None
+    /// The others that could, as far as Spotify told.
+    pub devices: Vec<core.player.Device> = []
+    pub load: Load = .Waiting
+    /// Whether the list of them is open.
+    pub is_open: bool = false
+    /// When to ask what the other one plays.
+    ask_by_ms: Option<u64> = .None
+    asked_ms: u64 = 0
+    /// The questions in a row that brought nothing new.
+    idle: u64 = 0
+    settles_by_ms: u64 = 0
+    volume_by_ms: Option<u64> = .None
+    /// Whether the next answer makes us ask for the queue too.
+    wants_queue: bool = false
+}
+
+/// The device that plays, when it is not this computer.
+pub fn State.away(s: State) -> Option<core.player.Device> { s.connect.away.clone() }
+
+/// Its number, or empty for this computer.
+pub fn State.away_id(s: State) -> str {
+    if s.connect.away is .Some(d) { d.id.clone() } else { "" }
+}
+
+/// Whether the volume can be changed from here.
+pub fn State.has_volume(s: State) -> bool {
+    if s.connect.away is .Some(d) { d.volume.is_some() } else { true }
+}
+
+/// Whether anyone can be asked about other devices.
+pub fn State.can_connect(s: State) -> bool { s.sound is .Ready && s.account is .SignedIn }
+
+priv fn Connect.ask_in(mut c: Connect, now_ms: u64, ms: u64) {
+    c.ask_by_ms = .Some(std.num.max(now_ms + ms, c.asked_ms + ASK_LEAST_MS))
+}
+
+pub fn Connect.hold_volume(mut c: Connect, now_ms: u64) {
+    c.volume_by_ms = .Some(now_ms + VOLUME_MS)
+}
+
+/// Hands `c` to whoever plays, without waiting for it.
+priv fn tell_player(mut s: State, move c: core.soloist.Command) {
+    let device = s.away_id()
+    send(mut s, if device.is_empty() { Effect.Soloist(c) } else {
+        .Connect(.Tell { device, command: c })
+    })
+}
+
+priv fn toggle_devices(mut s: State) {
+    s.connect.is_open = !s.connect.is_open && s.can_connect()
+    if !s.connect.is_open { return }
+    s.menu = .None
+    s.connect.load = .Waiting
+    send(mut s, .Connect(.Devices))
+    // One of them may have begun by itself, which nobody told us.
+    if s.connect.away.is_none() && !s.player.is_playing() { ask_away(mut s) }
+}
+
+priv fn toggle_queue(mut s: State) {
+    s.shows_queue = !s.shows_queue
+    if s.shows_queue && s.connect.away.is_some() { send(mut s, .Connect(.Queue)) }
+}
+
+priv fn ask_away(mut s: State) {
+    s.connect.ask_by_ms = .None
+    s.connect.asked_ms = s.now_ms
+    if s.can_connect() { send(mut s, .Connect(.Away)) }
+}
+
+/// A press had its time. This asks what came of it.
+priv fn check_away(mut s: State) {
+    s.connect.wants_queue = true
+    ask_away(mut s)
+}
+
+/// Whether `event` is about what the window shows. While another device plays, Soloist's own
+/// state is not.
+priv fn is_ours(mut s: State, event: core.soloist.Event) -> bool {
+    let plays_here: Option<bool> = match event {
+        .Auth { logged_in, active } => if logged_in { .Some(active) } else { .None }
+        .State(p) => .Some(p.active)
+        .Device { active } => .Some(active)
+        .Track(_) | .Status(_) | .Position(_) | .Volume { .. } | .Options { .. } => .None
+        .Context { .. } | .Queue { .. } | .Sent { .. } | .Failed { .. } | .Unknown { .. } => .None
+    }
+    if s.connect.away.is_none() {
+        let mirrors = event is .State(p) && p.is_playing()
+        let is_new = s.player.active || event is .Auth { .. } || mirrors
+        // Someone else may have taken over.
+        if plays_here == .Some(false) && is_new { s.connect.ask_in(s.now_ms, 0) }
+        return true
+    }
+    if event is .Auth { logged_in: false, .. } { return true }
+    if plays_here == .Some(true) && s.now_ms >= s.connect.settles_by_ms {
+        come_home(mut s)
+        return true
+    }
+    // If Soloist has heard that something changed there, this is the time to ask.
+    if event is .Auth { .. } | .State(_) | .Track(_) | .Status(_) {
+        s.connect.ask_in(s.now_ms, 0)
+    }
+    // Whether Soloist is ready counts wherever the song plays.
+    event is .Auth { .. }
+}
+
+/// This computer is the one again. Soloist says what it plays.
+priv fn come_home(mut s: State) {
+    if s.connect.away.is_none() { return }
+    stay_home(mut s)
+    s.player = core.player.Player { volume: s.player.volume }
+    s.scrub = .None
+    s.confirm_by_ms = .None
+    if !(s.sound is .Ready) { return }
+    send(mut s, .Soloist(.GetState))
+    send(mut s, .Soloist(.GetQueue))
+}
+
+priv fn stay_home(mut s: State) {
+    s.connect.away = .None
+    s.connect.ask_by_ms = .None
+    s.connect.volume_by_ms = .None
+    s.connect.idle = 0
+    s.upcoming = []
+    check_menu(mut s)
+}
+
+priv fn hear_connect(mut s: State, move news: ConnectNews) {
+    match move news {
+        .Devices(all) => {
+            s.connect.devices = all
+            s.connect.devices.truncate(core.player.DEVICES_MAX)
+            s.connect.load = .Ready
+        }
+        .NoDevices => s.connect.load = .Failed
+        .Away(there) => hear_away(mut s, there)
+        .NoAway => rest_away(mut s)
+        .Queue(songs) => hear_away_queue(mut s, songs)
+        .NotMoved => {
+            come_home(mut s)
+            ask_away(mut s)
+        }
+    }
+}
+
+/// What the Web API says about the device that plays. `.None` when it is this one, or none.
+priv fn hear_away(mut s: State, there: Option<core.player.Away>) {
+    if !s.can_connect() { return }
+    // A press is on its way, and the answer is from before it. We ask again after that one.
+    if s.confirm_by_ms.is_some() { return s.connect.ask_in(s.now_ms, 0) }
+    let id = if there is .Some(t) { t.on.id.clone() } else { "" }
+    if id != s.away_id() && s.now_ms < s.connect.settles_by_ms {
+        s.connect.ask_in(s.now_ms, 0)
+        return
+    }
+    let .Some(t) = there else { return come_home(mut s) }
+    if s.connect.away.is_none() {
+        // One that is silent leaves the buttons to this computer.
+        if s.player.active || !t.player.is_playing() { return }
+        end_fade(mut s)
+        s.fade = .None
+        s.run = Run {}
+        s.upcoming = []
+    }
+    let before = song_uri(s)
+    let volume = s.player.volume
+    s.connect.away = .Some(t.on.clone())
+    s.player = t.player.clone()
+    s.player.active = false
+    s.player.anchor.stamp_ms = s.now_ms
+    if s.connect.volume_by_ms.is_some() { s.player.volume = volume }
+    let uri = song_uri(s)
+    if uri != before || s.connect.wants_queue {
+        s.connect.wants_queue = false
+        if s.shows_queue || s.run.is_on() { send(mut s, .Connect(.Queue)) }
+    }
+    if uri != before {
+        s.scrub = .None
+        check_menu(mut s)
+    }
+    if s.scrub is .Some(ms) { s.scrub = .Some(std.num.min(ms, s.player.length_ms())) }
+    s.run.hear(uri)
+    go_on(mut s)
+    if s.player.is_playing() {
+        s.connect.idle = 0
+        let length = s.player.length_ms()
+        let left = length.saturating_sub(s.player.position(s.now_ms))
+        let rest = if length == 0 { ASK_MS } else { std.num.min(left + ASK_AFTER_MS, ASK_MS) }
+        s.connect.ask_in(s.now_ms, rest)
+    } else { rest_away(mut s) }
+}
+
+priv fn hear_away_queue(mut s: State, move songs: Vec<core.music.Track>) {
+    if s.connect.away.is_none() { return }
+    s.run.hear_queue(songs)
+    s.upcoming = songs
+    check_menu(mut s)
+    go_on(mut s)
+}
+
+/// Nothing new came: a pause, or no answer.
+priv fn rest_away(mut s: State) {
+    if s.connect.away.is_none() || s.connect.idle >= ASK_IDLE_MAX { return }
+    s.connect.idle += 1
+    s.connect.ask_in(s.now_ms, ASK_IDLE_MS)
+}
+
+/// Goes on with the song on the device `id`, or on this computer when that is empty.
+priv fn play_on(mut s: State, id: str) {
+    s.connect.is_open = false
+    if !s.can_connect() || id == s.away_id() { return }
+    let plays = s.player.is_playing()
+    s.trouble = .None
+    s.scrub = .None
+    s.connect.settles_by_ms = s.now_ms + SETTLE_MS
+    if id.is_empty() {
+        stay_home(mut s)
+        press(mut s, .Activate)
+        if plays { press(mut s, .Resume) }
+        return send(mut s, .Soloist(.GetQueue))
+    }
+    let .Some(at) = s.connect.devices.find_index({ d => d.id == id }) else { return }
+    if s.connect.away.is_none() {
+        // The pause of a fade goes out first, or the song would go on over there.
+        leave(mut s)
+        s.fade = .None
+    }
+    let on = s.connect.devices[at].clone()
+    s.player.volume = on.volume ?? s.player.volume
+    s.player.active = false
+    s.player.quality = .Unknown
+    s.upcoming = []
+    check_menu(mut s)
+    s.connect.away = .Some(on)
+    s.connect.idle = 0
+    s.connect.ask_by_ms = .None
+    s.connect.volume_by_ms = .None
+    send(mut s, .Connect(.Move { device: id.clone(), plays }))
+    s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
+}
+
+/// Whatever of this was to happen by now happens.
+priv fn tick_away(mut s: State) {
+    if s.connect.volume_by_ms is .Some(by) && s.now_ms >= by {
+        s.connect.volume_by_ms = .None
+        press(mut s, .Volume { percent: s.player.volume })
+    }
+    if s.connect.ask_by_ms is .Some(by) && s.now_ms >= by && s.can_connect() { ask_away(mut s) }
+}
+
+/// When the next of it is due, in milliseconds.
+pub fn State.connect_rest(s: State) -> Option<u64> {
+    if !s.can_connect() { return .None }
+    let .Some(ask) = s.connect.ask_by_ms else {
+        return .Some(s.connect.volume_by_ms?.saturating_sub(s.now_ms))
+    }
+    let by = std.num.min(s.connect.volume_by_ms ?? ask, ask)
+    .Some(by.saturating_sub(s.now_ms))
+}
+
+pub fn Connect.is_sound(c: Connect) -> bool {
+    let few = c.devices.len() <= core.player.DEVICES_MAX && c.idle <= ASK_IDLE_MAX
+    few && (c.away.is_some() || c.volume_by_ms.is_none())
+}

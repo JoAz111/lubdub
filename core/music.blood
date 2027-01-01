@@ -35,7 +35,7 @@ pub struct Track {
     pub album: Link = Link {}
     /// Address of the cover, or empty.
     pub art: str = ""
-    /// The same cover, larger. Only Soloist tells it, for the song that plays.
+    /// The same cover, larger. Only the song that plays has it.
     pub large: str = ""
     pub duration_ms: u64 = 0
 }

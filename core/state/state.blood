@@ -46,6 +46,10 @@ pub enum Msg {
     ToggleStage
     /// What comes next, beside the page.
     ToggleQueue
+    /// The list of devices to play on.
+    ToggleDevices
+    /// Goes on with the song on this device. An empty `id` is this computer.
+    PlayOn { id: str }
     /// Shows only this kind in the sidebar, or everything again.
     Sort { kind: core.music.Kind }
     ShowHome
@@ -97,9 +101,11 @@ pub enum AccountMsg {
 pub enum Effect {
     Soloist(core.soloist.Command)
     /// One song inside a playlist or album. Soloist cannot start there, so the Web API does it.
-    PlayIn { context: str, track: str }
+    /// It plays on the device `on`, or on this computer when that is empty.
+    PlayIn { context: str, track: str, on: str = "" }
     /// These songs, one after the other. The liked songs are no list that Spotify can start.
-    PlayThese { uris: Vec<str> }
+    PlayThese { uris: Vec<str>, on: str = "" }
+    Connect(ConnectAsk)
     /// Looks up who was signed in last.
     FindAccount
     /// `.None` for the client ID that is already known.
@@ -196,6 +202,7 @@ pub enum News {
     Settings(core.settings.Settings)
     /// A media key, or a press in the system's own panel.
     Key(core.player.Key)
+    Connect(ConnectNews)
 }
 
 /// What can be seen: how far the page and the sidebar are scrolled, and how tall the window is.
@@ -242,7 +249,9 @@ pub struct State {
     pub changes_key: bool = false
     pub settings: core.settings.Settings = core.settings.Settings {}
     pub fade: Option<Fade> = .None
+    /// What the window shows as playing: on this computer, or on the device in [[connect]].
     pub player: core.player.Player = core.player.Player {}
+    pub connect: Connect = Connect {}
     pub upcoming: Vec<core.music.Track> = []
     pub library: Vec<core.music.Collection> = []
     /// The only kind that the sidebar shows.
@@ -402,6 +411,7 @@ pub fn State.rest_ms(s: State) -> Option<u64> {
     if s.covers_ms() is .Some(by) {
         rest = .Some(std.num.min(rest ?? CALM_MS, by.saturating_sub(s.now_ms)))
     }
+    if s.connect_rest() is .Some(ms) { rest = .Some(std.num.min(rest ?? CALM_MS, ms)) }
     if rest is .Some(ms) { .Some(std.num.max(ms, 20)) } else { .None }
 }
 
@@ -420,7 +430,8 @@ pub fn State.is_sound(s: State) -> bool {
     let useful = if s.menu is .Some(m) { !m.deeds.is_empty() } else { true }
     let near = s.run.is_sound()
     let fits = scrub_fits && songs_fit && s.covers.is_sound()
-    fits && near && still && full && short && few && useful
+    let one = s.connect.is_sound() && !(s.connect.away.is_some() && s.player.active)
+    fits && near && one && still && full && short && few && useful
 }
 
 /// The only way into the outbox.
@@ -429,9 +440,9 @@ priv fn send(mut s: State, move effect: Effect) {
     s.outbox.push(effect)
 }
 
-/// Sends a press to Soloist and expects to hear of it.
+/// Sends a press to whoever plays and expects to hear of it.
 priv fn press(mut s: State, move c: core.soloist.Command) {
     if !(s.sound is .Ready) { return }
     s.confirm_by_ms = .Some(s.now_ms + CONFIRM_MS)
-    send(mut s, .Soloist(c))
+    tell_player(mut s, c)
 }

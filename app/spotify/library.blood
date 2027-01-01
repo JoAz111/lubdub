@@ -20,8 +20,9 @@ pub enum Job {
     Home { visit: u64, range: core.state.Range }
     Artist { visit: u64, artist: core.music.Collection }
     Search { visit: u64, text: str }
-    PlayIn { context: str, track: str }
-    PlayThese { uris: Vec<str> }
+    PlayIn { context: str, track: str, on: str = "" }
+    PlayThese { uris: Vec<str>, on: str = "" }
+    Connect(core.state.ConnectAsk)
     KeepSettings { settings: core.settings.Settings }
     Keep { thing: core.music.Thing, on: bool }
 }
@@ -38,6 +39,8 @@ pub fn Job.lane(j: Job) -> Lane {
         // Someone looks at the page that waits for them.
         .Topics | .Topic { .. } => .Tracks
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .Presses
+        // In the order of the presses, so that each answer is from after them.
+        .Connect(_) => .Presses
     }
 }
 
@@ -48,7 +51,7 @@ priv fn Job.visit(j: Job) -> Option<u64> {
         .Artist { visit, .. } | .Search { visit, .. } | .Topic { visit, .. } => .Some(visit)
         .FindAccount | .SignIn { .. } | .StopSignIn | .SignOut | .Library | .Fresh => .None
         .PlayIn { .. } | .PlayThese { .. } | .Keep { .. } | .KeepSettings { .. } => .None
-        .Mixes | .JoinMixes | .LeaveMixes | .Topics => .None
+        .Mixes | .JoinMixes | .LeaveMixes | .Topics | .Connect(_) => .None
     }
 }
 
@@ -247,14 +250,16 @@ priv fn do_job(d: Desk, shelf: app.shelf.Shelf, move job: Job)
         .Search { visit, text } => if !d.is_wanted_elsewhere(.Tracks) { search(d, visit, text)? }
         .Home { visit, range } => load_home(d, shelf, visit, range)?
         .Artist { visit, artist } => load_artist(d, visit, artist)?
-        .PlayIn { context, track } => {
-            start(d, std.json.encode(PlayIn { context_uri: context, offset: At { uri: track } }))?
+        .PlayIn { context, track, on } => {
+            let song = PlayIn { context_uri: context, offset: At { uri: track } }
+            start(d, on, std.json.encode(song))?
         }
-        .PlayThese { uris } => {
+        .PlayThese { uris, on } => {
             // The first one first, even when the order is random.
             let .Some(uri) = uris.get_cloned(0) else { return }
-            start(d, std.json.encode(PlayThese { uris, offset: At { uri } }))?
+            start(d, on, std.json.encode(PlayThese { uris, offset: At { uri } }))?
         }
+        .Connect(ask) => connect(d, ask)?
         .Keep { thing, on } => keep(d, shelf, thing, on)?
         .KeepSettings { settings } => shelf.keep_settings(settings)
     }
@@ -837,8 +842,10 @@ priv fn get_all(d: Desk, paths: Vec<str>) -> Vec<str>
 @derive(std.Json) priv struct PlayIn { context_uri: str, offset: At }
 @derive(std.Json) priv struct PlayThese { uris: Vec<str>, offset: At }
 
-/// Starts songs on our own player, wherever the last one played.
-priv fn start(d: Desk, body: str) needs { Tools } fails { core.account.Trouble } {
+/// Starts songs on the device `on`. When that is empty, it is our own player, wherever the last one
+/// played.
+priv fn start(d: Desk, on: str, body: str) needs { Tools } fails { core.account.Trouble } {
+    if !on.is_empty() { return control(d, start_request(on, body))? }
     let known = d.session.with { mut s => s.player.clone() }
     if !known.is_empty() {
         match try start_on(d, known, body) {
@@ -858,6 +865,10 @@ priv fn start(d: Desk, body: str) needs { Tools } fails { core.account.Trouble }
 priv fn start_on(d: Desk, player: str, body: str)
     needs { Tools } fails { core.account.Trouble }
 {
+    let _ = app.session.call(d.session, [start_request(player, body)])?
+}
+
+priv fn start_request(player: str, body: str) -> app.Request {
     let url = "${app.session.API}/me/player/play?device_id=${app.signin.escaped(player)}"
-    let _ = app.session.call(d.session, [app.Request { url, method: .Put, body: body.clone() }])?
+    app.Request { url, method: .Put, body: body.clone() }
 }

@@ -302,6 +302,30 @@ test "a press leads from the topics to a page, a row, its next part and an album
     assert s.open() == s.known[s.known.len() - 1].found.rows[0].lists[51].uri
 }
 
+test "a press on the devices opens them, another plays there, and one beside closes them" {
+    let (s, stage) = house()
+    let w = ui.Scene.open<core.state.Msg>(1024, 1160.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let root = ui.key("window")
+    let button = root.child("root").child("bar").child("in").child("sound").child("devices")
+    press(mut w, mut s, button, 0.5)
+    settle(mut s, mut stage)
+    assert s.connect.is_open && s.connect.devices.len() == 3
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let list = root.child("devices").child("place").child("panel")
+    press(mut w, mut s, list.child("others").child("d1"), 0.5)
+    assert s.away_id() == "kitchen" && !s.connect.is_open
+    settle(mut s, mut stage)
+    core.state.update(mut s, .ToggleDevices)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 500.0, y: 300.0 }, draw, on)
+    w.input_with(mut s, .Up { x: 500.0, y: 300.0 }, draw, on)
+    assert !s.connect.is_open && s.away_id() == "kitchen"
+}
+
 test "the way back is beside the page and never over a cover" {
     let (s, _) = house()
     core.state.update(mut s, .Find)

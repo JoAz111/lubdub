@@ -91,8 +91,10 @@ priv fn playing_song(
         let title_f = font(app.look.BODY, app.look.MEDIUM)
         let by = core.music.names(t.artists)
         let small = font(app.look.SMALL)
-        // What Spotify sends right now.
-        let quality = s.player.quality.name() ?? ""
+        // Where it plays, or else what Spotify sends right now.
+        let quality = if s.away() is .Some(d) { "Playing on ${d.name}" } else {
+            s.player.quality.name() ?? ""
+        }
         let need = std.num.max(
             std.num.max(v.measure_text(t.title, title_f), v.measure_text(quality, small)),
             v.measure_text(by, small) + 4.0 * LINK_GAP,
@@ -103,7 +105,7 @@ priv fn playing_song(
             let title = core.music.Link { uri: t.album.uri.clone(), name: t.title.clone() }
             links(mut v, "title", [title], names_w, title_f, app.look.INK)
             links(mut v, "by", t.artists, names_w, small, app.look.MUTED)
-            let best = s.player.quality is .Lossless { .. }
+            let best = s.player.quality is .Lossless { .. } || s.away().is_some()
             let rgb = if best { app.look.GREEN } else { app.look.FAINT }
             if !quality.is_empty() { line(mut v, "quality", quality, names_w, small, rgb) }
         }
@@ -127,6 +129,9 @@ priv fn sound(s: core.state.State, wing: f32, mut v: ui.View<core.state.Msg>) {
         if s.sound is .Ready {
             symbol(mut v, "queue", "list.bullet", label, 32.0, 14.0, rgb, .ToggleQueue)
         }
+        devices_button(s, mut v)
+        // Some devices have only their own buttons for it.
+        if !s.has_volume() { return }
         v.system_symbol(
             "icon",
             if p.volume == 0 { "speaker.slash.fill" } else { "speaker.wave.2.fill" },

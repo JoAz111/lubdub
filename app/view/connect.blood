@@ -1,0 +1,118 @@
+/// Spotify Connect: the button for the devices, and the list of them above it.
+namespace app.view
+
+priv const DEVICES_W: f32 = 284.0
+priv const DEVICE_ROW: f32 = 40.0
+priv const DEVICES_HEAD: f32 = 36.0
+/// More than this scroll.
+priv const DEVICES_SEEN: u64 = 7
+
+priv fn device_symbol(kind: core.player.Kind) -> str {
+    match kind {
+        .Computer => "laptopcomputer"
+        .Phone => "iphone"
+        .Speaker => "hifispeaker.fill"
+        .Screen => "tv"
+        .Car => "car.fill"
+    }
+}
+
+priv fn devices_button(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    if !s.can_connect() { return }
+    let (label, rgb) = match s.away() {
+        .Some(d) => ("Playing on ${d.name}. Choose a device", app.look.GREEN)
+        .None => ("Choose a device to play on",
+            if s.connect.is_open { app.look.INK } else { app.look.MUTED })
+    }
+    symbol(mut v, "devices", "hifispeaker.2.fill", label, 32.0, 14.0, rgb, .ToggleDevices)
+}
+
+/// Over everything else, above its button. A press anywhere beside it closes it.
+priv fn devices(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    if !s.connect.is_open || !s.can_connect() { return }
+    v.stack(
+        "devices",
+        ui.Box {
+            w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }),
+        },
+    ) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ToggleDevices)
+        v.rect("beside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.ToggleDevices)
+        v.decorative()
+        let pad = ui.Insets {
+            left: 0.0, top: 0.0, right: app.look.WIDE, bottom: foot(s) + app.look.TIGHT,
+        }
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad }) { mut v =>
+            let style = panel(mut v)
+            v.col("panel", ui.Box { w: .Fixed(DEVICES_W), h: .Hug, style }) { mut v =>
+                device_list(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn device_list(s: core.state.State, mut v: ui.View<core.state.Msg>) {
+    let pad = ui.Insets.xy(10.0, 0.0)
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(DEVICES_HEAD), align: .Center, pad }) { mut v =>
+        let st = ink(mut v, font(app.look.BODY, app.look.SEMIBOLD), app.look.INK)
+        v.text("t", "Play on", st)
+    }
+    let here = s.away_id()
+    device_line(mut v, "here", "This computer", .Computer, here.is_empty(), "")
+    let all = s.connect.devices
+    let tall = std.num.min(all.len(), DEVICES_SEEN).to_f32() * DEVICE_ROW
+    if !all.is_empty() {
+        v.scroll("others", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
+            for i in 0..all.len() {
+                let d = all[i]
+                device_line(mut v, "d$i", d.name, d.kind, here == d.id, d.id)
+            }
+        }
+    }
+    let hint = match s.connect.load {
+        .Waiting => if all.is_empty() { "Looking for your other devices…" } else { "" }
+        .Failed => "Spotify did not send your other devices."
+        .Ready => if all.is_empty() { "Open Spotify on another device to see it here." } else { "" }
+    }
+    if hint.is_empty() { return }
+    v.row("hint", ui.Box { w: .Fill, h: .Fixed(DEVICES_HEAD), align: .Center, pad }) { mut v =>
+        line(mut v, "t", hint, DEVICES_W - 2.0 * (MENU_PAD + 10.0), font(app.look.SMALL),
+            app.look.MUTED)
+    }
+}
+
+priv fn device_line(
+    mut v: ui.View<core.state.Msg>,
+    key: str,
+    name: str,
+    kind: core.player.Kind,
+    plays: bool,
+    id: str,
+) {
+    let rgb = if plays { app.look.GREEN } else { app.look.INK }
+    let paper = app.look.color(app.look.INK)
+    let hit = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0),
+        radius: app.look.RADIUS_SMALL,
+        focus_for: v.scope_id().child(key).child("hit"),
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(paper.with_alpha(app.look.PRESSED)),
+        pressed_bg: .Some(paper.with_alpha(2.0 * app.look.PRESSED)),
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(DEVICE_ROW) }) { mut v =>
+        let label = if plays { "$name, playing here" } else { "Play on $name" }
+        v.button_box("hit", label, .Fill, .Fill, hit, .PlayOn { id: id.clone() })
+        let pad = ui.Insets.xy(10.0, 0.0)
+        v.row(
+            "in",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, gap: app.look.NEAR, pad },
+        ) { mut v =>
+            v.decorative()
+            v.system_symbol("s", device_symbol(kind), 22.0, 14.0, 1,
+                .Color { color: app.look.color(rgb) })
+            let room = DEVICES_W - 2.0 * (MENU_PAD + 10.0) - 22.0 - app.look.NEAR
+            line(mut v, "name", name, room, font(app.look.BODY), rgb)
+        }
+    }
+}

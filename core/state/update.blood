@@ -13,7 +13,7 @@ priv fn toggle(mut s: State) {
         if s.fades() { begin_fade(mut s, false) } else { press(mut s, .Resume) }
     } else {
         // Nothing is loaded: take over from the account's other devices, and go on from there.
-        press(mut s, .Activate)
+        if s.connect.away.is_none() { press(mut s, .Activate) }
         press(mut s, .Resume)
     }
 }
@@ -47,14 +47,14 @@ priv fn play_row(mut s: State, at: u64) {
         let all = [t.uri.clone() for t in s.tracks]
         let (run, uris) = Run.start(all, at, s.player.shuffle, s.now_ms)
         s.run = run
-        send(mut s, .PlayThese { uris })
+        send(mut s, .PlayThese { uris, on: s.away_id() })
     } else if s.has_cards() {
         let uris: Vec<str> = []
         for i in at..std.num.min(s.tracks.len(), at + THESE_MAX) {
             uris.push(s.tracks[i].uri.clone())
         }
-        send(mut s, .PlayThese { uris })
-    } else { send(mut s, .PlayIn { context: s.open(), track: t.uri.clone() }) }
+        send(mut s, .PlayThese { uris, on: s.away_id() })
+    } else { send(mut s, .PlayIn { context: s.open(), track: t.uri.clone(), on: s.away_id() }) }
     s.player.anchor = core.player.Anchor { stamp_ms: s.now_ms }
     s.player.status = .Buffering
     s.player.track = .Some(t)
@@ -126,6 +126,8 @@ priv fn set_account(mut s: State, account: core.account.Account) {
     s.fresh = core.music.Fresh {}
     s.fresh_by_ms = 0
     forget_mixes(mut s)
+    come_home(mut s)
+    s.connect = Connect {}
     s.unfolded = .None
     s.run = Run {}
     turn_to(mut s, .Home)
@@ -175,15 +177,19 @@ priv fn update_account(mut s: State, move msg: AccountMsg) {
 priv fn tick(mut s: State) {
     if s.confirm_by_ms is .Some(by) && s.now_ms >= by {
         s.confirm_by_ms = .None
-        send(mut s, .Soloist(.GetState))
+        if s.connect.away.is_some() { check_away(mut s) } else {
+            send(mut s, .Soloist(.GetState))
+        }
     }
+    tick_away(mut s)
     go_on_fading(mut s)
     if s.search_by_ms is .Some(by) && s.now_ms >= by { search(mut s) }
 }
 
 priv fn set_volume(mut s: State, percent: core.player.Percent) {
-    if percent == s.player.volume { return }
+    if percent == s.player.volume || !s.has_volume() { return }
     s.player.volume = percent
+    if s.connect.away.is_some() { return s.connect.hold_volume(s.now_ms) }
     // The hand of the listener wins.
     if s.fade is .Some(f) && !f.out { s.fade = .None }
     // A drag sends many. Only the last one that has not left yet counts.
@@ -250,7 +256,9 @@ pub fn update(mut s: State, move msg: Msg) {
             if s.sound is .Ready && s.player.track.is_some() { s.shows_stage = !s.shows_stage }
         }
         .Sort { kind } => sort(mut s, kind)
-        .ToggleQueue => s.shows_queue = !s.shows_queue
+        .ToggleQueue => toggle_queue(mut s)
+        .ToggleDevices => toggle_devices(mut s)
+        .PlayOn { id } => play_on(mut s, id)
         .ShowHome => show_home(mut s)
         .ShowSettings => show_settings(mut s)
         .Choose { choice } => choose(mut s, choice)

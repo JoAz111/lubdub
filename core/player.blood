@@ -4,6 +4,13 @@ namespace core.player
 /// A volume. The type keeps anything else out, so nobody has to check it again.
 pub type Percent = u64 where self <= 100
 
+impl std.Eq for Percent {
+    fn eq(a: Percent, b: Percent) -> bool {
+        let one: u64 = a
+        let other: u64 = b
+        one == other
+    }
+}
 impl std.Show for Percent { fn show(p: Percent, mut s: str) { s.push_u64(p) } }
 impl std.Draw for Percent { fn draw(mut tape: std.Tape) -> Percent { Percent(tape.pick(101)) } }
 
@@ -87,6 +94,26 @@ pub fn Player.position(p: Player, now_ms: u64) -> u64 { p.anchor.at(now_ms, p.le
 pub fn Player.hold(mut p: Player, now_ms: u64, speed: f64) {
     p.anchor = Anchor { position_ms: p.position(now_ms), stamp_ms: now_ms, speed }
 }
+
+/// What a device looks like, as far as the window shows it.
+@derive(Copy, Eq, Show, std.Draw) pub enum Kind { Computer, Phone, Speaker, Screen, Car }
+
+/// Another device of the listener that Spotify can play on.
+@derive(Eq, Show, std.Draw)
+pub struct Device {
+    /// What the Web API calls it.
+    pub id: str
+    pub name: str
+    pub kind: Kind = .Speaker
+    /// `.None` when it cannot be changed from here.
+    pub volume: Option<Percent> = .None
+}
+
+/// More than anyone has at home.
+pub const DEVICES_MAX: u64 = 30
+
+/// What another device plays.
+@derive(Eq, Show, std.Draw) pub struct Away { pub on: Device, pub player: Player }
 
 /// A press on a media key, or in the system's own panel.
 @derive(Copy, Eq, Show, std.Draw)

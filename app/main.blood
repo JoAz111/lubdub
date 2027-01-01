@@ -15,6 +15,10 @@ priv struct Options {
     now: bool,
     @cli.Command(help: "Show the queue at the start")
     queue: bool,
+    @cli.Command(help: "Show the list of devices at the start")
+    devices: bool,
+    @cli.Command(help: "Play on this device at the start, by its number. The demo has a kitchen")
+    device: Option<str>,
     @cli.Command(help: "Show the settings at the start")
     settings: bool,
     @cli.Command(help: "Open the menu of the song that plays at the start")
@@ -221,15 +225,55 @@ priv fn settle(
     changed
 }
 
+/// What the listener wants to see at the start, until it is there.
+priv struct Wishes {
+    page: Option<str>
+    stage: bool
+    menu: bool
+    device: Option<str>
+    devices: bool
+    /// Whether the list of devices stays once one of them plays.
+    keeps_devices: bool
+}
+
+/// Shows whatever can be shown by now. True when that is another page, which has to load first.
+priv fn Wishes.grant(mut w: Wishes, mut s: core.state.State) -> bool {
+    if s.load is .Ready && std.mem.take(mut w.page) is .Some(uri) {
+        let topic = core.music.Topic { uri: uri.clone(), name: "Browse" }
+        core.state.update(mut s, if topic.is_known() { core.state.Msg.Browse { topic } }
+            else { .Open { uri } })
+        return true
+    }
+    // There is no cover before there is a song.
+    let plays = s.player.track.is_some()
+    if w.stage && w.page.is_none() && plays {
+        w.stage = false
+        core.state.update(mut s, .ToggleStage)
+    }
+    if w.devices && s.can_connect() && plays {
+        w.devices = false
+        core.state.update(mut s, .ToggleDevices)
+    }
+    // They have to be known first.
+    if !s.connect.devices.is_empty() && std.mem.take(mut w.device) is .Some(id) {
+        core.state.update(mut s, .PlayOn { id })
+        w.devices = w.keeps_devices
+    }
+    // Its button has to be drawn before it can open beside it.
+    if w.menu && w.page.is_none() { core.state.update(mut s, .Menu { spot: .Playing }) }
+    false
+}
+
 /// Shows the window until it closes. Returns the exit status.
 priv fn play(o: Options) -> u8
     needs { app.Outside, app.panel.Panel, std.sys.Clock, ui.WindowHost }
 {
     let opened_ms = now_ms()
     let s = first_state(o, opened_ms)
-    let wish = o.open.clone()
-    let wants_menu = o.menu
-    let wants_stage = o.now
+    let wishes = Wishes {
+        page: o.open.clone(), stage: o.now, menu: o.menu, device: o.device.clone(),
+        devices: o.devices || o.device.is_some(), keeps_devices: o.devices,
+    }
     let r = open_window(o)
     let code: u8 = 0
     let hung: u64 = 0
@@ -240,22 +284,10 @@ priv fn play(o: Options) -> u8
     // Ends: when the window closes, or once the picture is saved.
     loop {
         if settle(mut s, mut r, mut hung) { brisk = 1 }
-        if s.load is .Ready && std.mem.take(mut wish) is .Some(uri) {
-            let topic = core.music.Topic { uri: uri.clone(), name: "Browse" }
-            core.state.update(mut s, if topic.is_known() { core.state.Msg.Browse { topic } }
-                else { .Open { uri } })
-            continue
-        }
-        // There is no cover before there is a song.
-        if wants_stage && wish.is_none() && s.player.track.is_some() {
-            wants_stage = false
-            core.state.update(mut s, .ToggleStage)
-        }
-        // Its button has to be drawn before it can open beside it.
-        if wants_menu && wish.is_none() { core.state.update(mut s, .Menu { spot: .Playing }) }
+        if wishes.grant(mut s) { continue }
         let before = described(s)
         take_in(mut s, mut r, places)
-        if s.menu.is_some() { wants_menu = false }
+        if s.menu.is_some() { wishes.menu = false }
         if described(s) != before { r.invalidate(ui.app.MAIN) }
         // A new page, or covers to ask for.
         let waits = brisk == 0 && s.outbox.is_empty()

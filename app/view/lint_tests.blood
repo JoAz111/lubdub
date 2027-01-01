@@ -111,3 +111,33 @@ test "the catalogue is laid out well and can be read, in every size" {
     }
     assert std.text.join(all, "\n") == ""
 }
+
+test "the devices are laid out well and can be read, in every size" {
+    let (s, stage) = house()
+    let all: Vec<str> = []
+    core.state.update(mut s, .ToggleDevices)
+    all.append_move(flaws(s.clone(), "devices, which load"))
+    settle(mut s, mut stage)
+    all.append_move(flaws(s.clone(), "devices"))
+    let other = s.clone()
+    for load in [core.state.Load.Ready, .Failed] {
+        other.connect.devices = []
+        other.connect.load = load
+        all.append_move(flaws(other.clone(), "no devices"))
+    }
+    other.connect.devices = [core.player.Device {
+        id: "$i", name: "The $i. loudspeaker with a name that is too long for the list",
+    } for i in 0..core.player.DEVICES_MAX]
+    all.append_move(flaws(other, "many devices"))
+    for id in ["phone", "kitchen"] {
+        core.state.update(mut s, .PlayOn { id: id.clone() })
+        s.now_ms += core.state.SETTLE_MS
+        core.state.update(mut s, .Tick)
+        settle(mut s, mut stage)
+        assert s.away_id() == id && s.player.track.is_some()
+        all.append_move(flaws(s.clone(), "on the $id"))
+        core.state.update(mut s, .ToggleDevices)
+        all.append_move(flaws(s.clone(), "devices, on the $id"))
+    }
+    assert std.text.join(all, "\n") == ""
+}

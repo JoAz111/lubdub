@@ -365,6 +365,7 @@ pub fn describe(s: core.state.State, mut v: ui.View<core.state.Msg>) -> Places {
     v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         whole(s, mut v, mut places)
         menu(s, mut v)
+        devices(s, mut v)
     }
     v.on_input() { move e => if is_title_click(e) { .Send(.Zoom) } else { .Pass } }
     places

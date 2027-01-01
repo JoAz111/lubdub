@@ -1,0 +1,123 @@
+/// What the Web API says about Spotify Connect: which devices there are, and what another one
+/// plays.
+namespace core.catalog
+
+@derive(std.Json)
+priv struct WireDevice {
+    id: Option<str>
+    name: Option<str>
+    @std.Json(rename: "type")
+    kind: Option<str>
+    is_restricted: Option<bool>
+    volume_percent: Option<u64>
+    supports_volume: Option<bool>
+}
+@derive(std.Json) priv struct WireDevices { devices: Option<Vec<Option<WireDevice>>> }
+
+@derive(std.Json)
+priv struct WirePlayback {
+    device: Option<WireDevice>
+    context: Option<WireContext>
+    progress_ms: Option<u64>
+    is_playing: Option<bool>
+    item: Option<WireTrack>
+    shuffle_state: Option<bool>
+    repeat_state: Option<str>
+}
+
+@derive(std.Json) priv struct WireWaiting { queue: Option<Vec<Option<WireTrack>>> }
+
+/// The number that the Web API gives to the device called `name`.
+pub fn device(json: str, name: str) -> Option<str> {
+    let wire = std.json.decode<WireDevices>(json) catch { std.json.Bad { .. } => return .None }
+    for d in wire.devices ?? [] {
+        let .Some(one) = d else { continue }
+        if (one.name.clone() ?? "") == name && one.id.is_some() { return one.id.clone() }
+    }
+    .None
+}
+
+/// Of what sort a device is. Spotify has many more words, which all look the same to us.
+priv fn sort_of(word: str) -> core.player.Kind {
+    match word.lower() {
+        "computer" => .Computer
+        "smartphone" | "tablet" => .Phone
+        "tv" | "stb" | "castvideo" | "gameconsole" => .Screen
+        "automobile" => .Car
+        _ => .Speaker
+    }
+}
+
+/// `.None` for one that cannot be addressed.
+priv fn device_of(w: WireDevice) -> Option<core.player.Device> {
+    let id = w.id.clone()?
+    if id.is_empty() { return .None }
+    let loud: Option<u64> = if w.supports_volume == .Some(false) { .None } else { w.volume_percent }
+    .Some(core.player.Device {
+        id,
+        name: w.name.clone() ?? "Unnamed device",
+        kind: sort_of(w.kind.clone() ?? ""),
+        volume: if loud is .Some(n) { .Some(core.player.percent(n)) } else { .None },
+    })
+}
+
+/// The devices that can play instead of this one, which is called `own`.
+pub fn devices(json: str, own: str) -> Vec<core.player.Device> fails { std.json.Bad } {
+    let wire = std.json.decode<WireDevices>(json)?
+    let out: Vec<core.player.Device> = []
+    for d in wire.devices ?? [] {
+        let .Some(one) = d else { continue }
+        // Spotify lets nobody else control a restricted one.
+        if one.is_restricted == .Some(true) || one.name == .Some(own.clone()) { continue }
+        if device_of(one) is .Some(other) { out.push(other) }
+        if out.len() == core.player.DEVICES_MAX { break }
+    }
+    out
+}
+
+/// The song that plays. Only its cover may be shown large.
+priv fn now_of(item: Option<WireTrack>) -> Option<core.music.Track> {
+    let w = item?
+    let t = track_of(w)?
+    if w.album is .Some(home) { t.large = pick(home.images, core.music.Size.Huge.pixels()) }
+    .Some(t)
+}
+
+/// What plays on another device than the one called `own`, and on which. An empty answer means
+/// that nothing plays anywhere. The position is from the moment of the answer.
+pub fn playback(json: str, own: str) -> Option<core.player.Away> fails { std.json.Bad } {
+    if json.trim().is_empty() { return .None }
+    let wire = std.json.decode<WirePlayback>(json)?
+    let .Some(there) = wire.device else { return .None }
+    if there.name == .Some(own.clone()) { return .None }
+    let .Some(on) = device_of(there) else { return .None }
+    let plays = wire.is_playing ?? false
+    let track = now_of(wire.item)
+    .Some(core.player.Away {
+        player: core.player.Player {
+            status: if plays { .Playing } else { .Paused },
+            track,
+            context: if wire.context is .Some(c) { c.uri.clone() ?? "" } else { "" },
+            anchor: core.player.Anchor {
+                position_ms: wire.progress_ms ?? 0, speed: if plays { 1.0 } else { 0.0 },
+            },
+            volume: on.volume ?? core.player.percent(100),
+            shuffle: wire.shuffle_state ?? false,
+            repeat: match wire.repeat_state.clone() ?? "" {
+                "context" => .All, "track" => .One, _ => .Off,
+            },
+        },
+        on,
+    })
+}
+
+/// Of the songs that wait on another device, the first ones.
+pub fn waiting(json: str, most: u64) -> Vec<core.music.Track> fails { std.json.Bad } {
+    let wire = std.json.decode<WireWaiting>(json)?
+    let out: Vec<core.music.Track> = []
+    for w in wire.queue ?? [] {
+        if out.len() == most { break }
+        if w is .Some(song) && track_of(song) is .Some(t) { out.push(t) }
+    }
+    out
+}

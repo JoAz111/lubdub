@@ -1,0 +1,223 @@
+namespace core.state
+
+priv fn kitchen() -> core.player.Device {
+    core.player.Device { id: "k", name: "Kitchen", volume: .Some(35) }
+}
+
+/// Signed in, with a song on this computer and one other device.
+priv fn at_home() -> State {
+    let s = playing()
+    s.account = .SignedIn
+    s.player.active = true
+    s.connect.devices = [kitchen()]
+    s
+}
+
+priv fn there(uri: str, position_ms: u64, status: core.player.Status) -> News {
+    let speed = if status is .Playing { 1.0 } else { 0.0 }
+    .Connect(.Away(.Some(core.player.Away { on: kitchen(), player: core.player.Player {
+        status, track: .Some(song(uri)), volume: 35,
+        anchor: core.player.Anchor { position_ms, speed },
+    } })))
+}
+
+/// The state while the kitchen plays, with nothing left to ask.
+priv fn away() -> State {
+    let s = at_home()
+    update(mut s, .PlayOn { id: "k" })
+    s.now_ms += CONFIRM_MS
+    update(mut s, .Tick)
+    receive(mut s, there("a", 7_000, .Playing))
+    s.outbox = []
+    s
+}
+
+priv fn asks_away(s: State) -> bool { s.outbox.contains(Effect.Connect(.Away)) }
+
+priv fn told(move command: core.soloist.Command) -> Effect {
+    .Connect(.Tell { device: "k", command })
+}
+
+test "a song goes on in the kitchen, and the buttons follow it there" {
+    let s = at_home()
+    update(mut s, .ToggleDevices)
+    assert s.outbox == [Effect.Connect(.Devices)]
+    s.outbox = []
+    update(mut s, .PlayOn { id: "k" })
+    assert s.outbox == [Effect.Connect(.Move { device: "k", plays: true })]
+    assert !s.connect.is_open && s.away_id() == "k" && s.player.volume == 35
+    assert s.player.is_playing() && s.position() == 5_000
+    s.outbox = []
+    // Our own player falls silent, which is no pause of the song.
+    receive(mut s, .Soloist(.Status(.Paused)))
+    receive(mut s, .Soloist(.Device { active: false }))
+    assert s.player.is_playing() && s.outbox.is_empty()
+    update(mut s, .Toggle)
+    update(mut s, .Next)
+    update(mut s, .Scrub { ms: 9_000 })
+    update(mut s, .Drop)
+    assert s.outbox == [told(.Pause), told(.Next), told(.Seek { ms: 9_000 })]
+    // One question for all of them.
+    s.outbox = []
+    s.now_ms += CONFIRM_MS
+    update(mut s, .Tick)
+    update(mut s, .Tick)
+    assert s.outbox == [Effect.Connect(.Away)]
+}
+
+test "a song comes back, and a late answer does not take it away again" {
+    let s = away()
+    update(mut s, .PlayOn { id: "" })
+    assert s.away().is_none()
+    assert s.outbox == [Effect.Soloist(.Activate), .Soloist(.Resume), .Soloist(.GetQueue)]
+    receive(mut s, there("a", 9_000, .Playing))
+    assert s.away().is_none()
+    receive(mut s, .Soloist(.Device { active: true }))
+    s.now_ms += SETTLE_MS
+    receive(mut s, there("a", 9_000, .Playing))
+    assert s.away().is_none() && s.player.active
+}
+
+test "a move that Spotify did not make yet does not bounce back" {
+    let s = at_home()
+    update(mut s, .PlayOn { id: "k" })
+    s.now_ms += CONFIRM_MS
+    update(mut s, .Tick)
+    receive(mut s, .Connect(.Away(.None)))
+    receive(mut s, .Soloist(.State(at_home().player)))
+    assert s.away_id() == "k"
+    // But it does when Spotify keeps saying so.
+    s.now_ms += SETTLE_MS
+    s.outbox = []
+    receive(mut s, .Connect(.Away(.None)))
+    assert s.away().is_none() && asks_state(s)
+}
+
+test "a move that failed leaves the song here" {
+    let s = at_home()
+    update(mut s, .PlayOn { id: "k" })
+    s.outbox = []
+    receive(mut s, .Connect(.NotMoved))
+    assert s.away().is_none() && asks_state(s) && asks_away(s)
+    // One that has gone from the list cannot be chosen.
+    s.outbox = []
+    update(mut s, .PlayOn { id: "gone" })
+    assert s.outbox.is_empty()
+}
+
+test "whoever starts a song elsewhere is followed there, and back" {
+    let s = at_home()
+    receive(mut s, .Soloist(.Device { active: false }))
+    update(mut s, .Tick)
+    assert asks_away(s)
+    // One that is silent leaves the buttons to this computer.
+    receive(mut s, there("b", 0, .Paused))
+    assert s.away().is_none()
+    receive(mut s, there("b", 0, .Playing))
+    assert s.away_id() == "k" && s.player.track is .Some(t) && t.uri == "b"
+    s.outbox = []
+    receive(mut s, .Soloist(.Device { active: true }))
+    assert s.away().is_none() && asks_state(s) && s.is_sound()
+}
+
+/// Lets `ms` pass, as the window would: it wakes when the state wants it. Returns the questions.
+priv fn pass(mut s: State, ms: u64, status: core.player.Status) -> u64 {
+    let asked: u64 = 0
+    let began = s.now_ms
+    let end = began + ms
+    // Ends: each round is 20 ms or more.
+    while s.rest_ms() is .Some(rest) && s.now_ms + rest < end {
+        s.now_ms += rest
+        update(mut s, .Tick)
+        for e in std.mem.take(mut s.outbox) {
+            if !(e is .Connect(.Away)) { continue }
+            asked += 1
+            let at = if status is .Playing { s.now_ms - began } else { 0 }
+            receive(mut s, there("${at / 200_000}", at % 200_000, status))
+        }
+    }
+    s.now_ms = end
+    asked
+}
+
+test "an hour of music elsewhere costs about a question a minute, and a pause soon none" {
+    let s = away()
+    let hour = pass(mut s, 3_600_000, .Playing)
+    // 18 songs, with three questions in the middle of each and one at its end.
+    assert hour >= 60 && hour <= 75
+    assert pass(mut s, 3_600_000, .Paused) <= ASK_IDLE_MAX + 1
+    assert pass(mut s, 3_600_000, .Paused) == 0
+    // And no answer is no reason to hurry.
+    update(mut s, .Toggle)
+    s.outbox = []
+    for _ in 0..50u64 {
+        receive(mut s, .Connect(.NoAway))
+        s.now_ms += ASK_LEAST_MS
+        update(mut s, .Tick)
+    }
+    assert s.outbox.len() <= 2
+}
+
+test "a drag of the volume elsewhere is one request, once the hand rests" {
+    let s = away()
+    for percent in [core.player.Percent(40), 50, 60] {
+        update(mut s, .Volume { percent })
+        s.now_ms += 20
+        update(mut s, .Tick)
+    }
+    assert s.outbox.is_empty() && s.player.volume == 60
+    s.now_ms += VOLUME_MS
+    update(mut s, .Tick)
+    assert s.outbox == [told(.Volume { percent: 60 })]
+    // One that has only its own buttons.
+    s.connect.away = .Some(core.player.Device { id: "p", name: "Phone" })
+    update(mut s, .Volume { percent: 10 })
+    assert s.player.volume == 60 && !s.has_volume()
+}
+
+test "a song of a list starts on the device that plays" {
+    let s = away()
+    s.library = [list("list")]
+    update(mut s, .Open { uri: "list" })
+    receive(mut s, .Tracks { visit: s.visit, offset: 0, tracks: [song("x")], more: false })
+    s.outbox = []
+    update(mut s, .PlayRow { at: 0 })
+    assert s.outbox == [Effect.PlayIn { context: "list", track: "x", on: "k" }]
+}
+
+test "the liked songs go on elsewhere after the first hundred" {
+    let s = liking(150)
+    s.account = .SignedIn
+    s.connect.devices = [kitchen()]
+    update(mut s, .PlayOn { id: "k" })
+    s.outbox = []
+    update(mut s, .PlayRow { at: 0 })
+    assert s.outbox[0] is .PlayThese { uris, on: "k" } && uris.len() == THESE_MAX
+    s.now_ms += SETTLE_MS
+    update(mut s, .Tick)
+    receive(mut s, there("0", 0, .Playing))
+    s.outbox = []
+    receive(mut s, .Connect(.Queue([song("1"), song("2")])))
+    assert s.outbox.is_empty() && s.upcoming.len() == 2
+    // None of the first hundred is left.
+    receive(mut s, .Connect(.Queue([song("other")])))
+    assert s.outbox.len() == AHEAD_MAX && s.outbox[0] == told(.Enqueue { uri: "100" })
+}
+
+test "a pause that still fades is finished before the song moves" {
+    let s = at_home()
+    s.settings.fade = true
+    update(mut s, .Toggle)
+    update(mut s, .PlayOn { id: "k" })
+    assert s.outbox == [Effect.Soloist(.Pause), .Soloist(.Volume { percent: 50 }),
+        .Connect(.Move { device: "k", plays: false })]
+    assert !s.fades()
+}
+
+test "signing out leaves no device behind" {
+    let s = away()
+    receive(mut s, .Account(.SignedOut))
+    assert s.away().is_none() && s.connect.devices.is_empty() && !s.can_connect()
+    receive(mut s, there("a", 0, .Playing))
+    assert s.away().is_none()
+}

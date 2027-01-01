@@ -48,8 +48,9 @@ pub layer Outside.Live(
     fn ask(move effect: core.state.Effect, _now_ms: u64) -> Option<core.state.News> {
         match move effect {
             .Soloist(command) => link.tell(.Say { command })
-            .PlayIn { context, track } => library.tell(.PlayIn { context, track })
-            .PlayThese { uris } => library.tell(.PlayThese { uris })
+            .PlayIn { context, track, on } => library.tell(.PlayIn { context, track, on })
+            .PlayThese { uris, on } => library.tell(.PlayThese { uris, on })
+            .Connect(ask) => library.tell(.Connect(ask))
             .FindAccount => library.tell(.FindAccount)
             .SignIn { id } => library.tell(.SignIn { id })
             .StopSignIn => library.tell(.StopSignIn)

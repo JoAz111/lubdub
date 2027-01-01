@@ -56,6 +56,17 @@ pub struct Stage {
     queue: Vec<core.music.Track>
     /// How many songs each list has.
     songs: u64
+    /// The device that plays instead of this computer.
+    on: Option<core.player.Device> = .None
+}
+
+/// The other devices.
+priv fn devices() -> Vec<core.player.Device> {
+    [
+        core.player.Device { id: "phone", name: "Phone", kind: .Phone },
+        core.player.Device { id: "kitchen", name: "Kitchen", volume: .Some(35) },
+        core.player.Device { id: "tv", name: "Living room", kind: .Screen, volume: .Some(50) },
+    ]
 }
 
 priv fn link(kind: str, n: u64, name: str) -> core.music.Link {
@@ -247,7 +258,7 @@ pub fn Stage.advance(mut g: Stage, now_ms: u64) -> Vec<core.state.News> {
     if g.player.repeat is .One {
         g.player.anchor = core.player.Anchor { stamp_ms: now_ms, speed: 1.0 }
     } else { g.skip(now_ms) }
-    [g.snapshot(), g.next()]
+    g.tells()
 }
 
 priv fn Stage.obey(mut g: Stage, c: core.soloist.Command, now_ms: u64) -> Vec<core.state.News> {
@@ -275,15 +286,49 @@ priv fn Stage.obey(mut g: Stage, c: core.soloist.Command, now_ms: u64) -> Vec<co
         .Shuffle { on } => g.player.shuffle = on
         .Repeat { mode } => g.player.repeat = mode
         .Enqueue { uri } => g.queue.insert(0, song(number(uri))) catch { std.NotFound => return [] }
-        .Activate => g.player.active = true
+        .Activate => g.on = .None
         .GetState => {}
         .GetQueue => return [g.next()]
     }
-    [g.snapshot(), g.next()]
+    g.tells()
+}
+
+/// What Soloist tells by itself. Of another device, it knows nothing.
+priv fn Stage.tells(g: Stage) -> Vec<core.state.News> {
+    if g.on.is_some() { [] } else { [g.snapshot(), g.next()] }
+}
+
+priv fn Stage.away(g: Stage) -> core.state.News {
+    let .Some(on) = g.on else { return .Connect(.Away(.None)) }
+    .Connect(.Away(.Some(core.player.Away { on: on.clone(), player: core.player.Player {
+        active: false, quality: .Unknown, ..g.player.clone()
+    } })))
 }
 
 priv fn Stage.next(g: Stage) -> core.state.News {
     .Soloist(.Queue { upcoming: g.queue.clone(), ends: g.queue.is_empty() })
+}
+
+/// As the Web API would.
+priv fn Stage.connect(mut g: Stage, ask: core.state.ConnectAsk, now_ms: u64)
+    -> Vec<core.state.News>
+{
+    match ask {
+        .Devices => [.Connect(.Devices(devices()))]
+        .Away => {
+            // The position is from the moment of the answer.
+            g.player.hold(now_ms, if g.player.status is .Playing { 1.0 } else { 0.0 })
+            [g.away()]
+        }
+        .Queue => [.Connect(.Queue(g.queue.clone()))]
+        .Move { device, .. } => {
+            let all = devices()
+            all.retain { d => d.id == device }
+            g.on = all.get_cloned(0)
+            []
+        }
+        .Tell { command, .. } => g.obey(command, now_ms)
+    }
 }
 
 /// The page of a topic, or a part of one row.
@@ -316,12 +361,13 @@ pub fn Stage.answer(mut g: Stage, effect: core.state.Effect, now_ms: u64) -> Vec
             let n = number(track)
             g.start(song(n), now_ms)
             g.queue = songs(n + 1, 10)
-            [g.snapshot(), g.next()]
+            g.tells()
         }
-        .PlayThese { uris } => {
+        .PlayThese { uris, .. } => {
             g.queue = [song(number(uri)) for uri in uris.slice(1, uris.len())]
             g.obey(.Play { uri: uris[0].clone() }, now_ms)
         }
+        .Connect(ask) => g.connect(ask, now_ms)
         .FindAccount | .SignIn { .. } => [.Account(.SignedIn), .Grant(.On)]
         .JoinMixes => [.Grant(.On)]
         .LeaveMixes => [.Grant(.Off)]

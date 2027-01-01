@@ -1,0 +1,50 @@
+namespace core.catalog
+
+priv const KITCHEN: str = r#"{"id":"k","name":"Kitchen","type":"Speaker","is_active":true,
+    "is_restricted":false,"volume_percent":35,"supports_volume":true}"#
+
+test "only other devices that can be controlled are offered" {
+    let phone = r#"{"id":"p","type":"Smartphone","volume_percent":100,"supports_volume":false}"#
+    let locked = r#"{"id":"l","name":"Locked","type":"TV","is_restricted":true}"#
+    let own = r#"{"id":"o","name":"Lubdub","type":"Computer"}"#
+    let json = "{\"devices\":[$KITCHEN,$phone,$locked,$own,null,{\"id\":null,\"name\":\"X\"}]}"
+    assert devices(json, "Lubdub")? == [
+        core.player.Device { id: "k", name: "Kitchen", volume: .Some(35) },
+        core.player.Device { id: "p", name: "Unnamed device", kind: .Phone },
+    ]
+    let many = ["{\"id\":\"$i\"}" for i in 0..90u64]
+    let all = devices("{\"devices\":[${std.text.join(many, ",")}]}", "Lubdub")?
+    assert all.len() == core.player.DEVICES_MAX
+}
+
+test "what another device plays, and nothing when it is our own" {
+    let song = r#"{"uri":"spotify:track:1","name":"One","duration_ms":9000,
+        "album":{"name":"A","images":[{"url":"640","width":640},{"url":"300","width":300}]}}"#
+    let more = r#""progress_ms":1500,"is_playing":true,"shuffle_state":true,"repeat_state":"track""#
+    let context = r#""context":{"uri":"spotify:album:a"}"#
+    let json = "{\"device\":$KITCHEN,$more,$context,\"item\":$song}"
+    let .Some(there) = playback(json, "Lubdub")? else { fail std.NotFound {} }
+    let p = there.player
+    assert there.on.name == "Kitchen" && p.volume == 35 && p.shuffle && p.repeat is .One
+    assert p.status is .Playing && p.context == "spotify:album:a" && p.length_ms() == 9_000
+    assert p.anchor.position_ms == 1_500 && p.anchor.speed == 1.0 && !p.active
+    assert p.track is .Some(t) && t.art == "300" && t.large == "640"
+    assert playback(json, "Kitchen")?.is_none() && playback("", "Lubdub")?.is_none()
+    // Between two songs, or an advertisement.
+    let bare = playback("{\"device\":$KITCHEN,\"item\":null}", "Lubdub")?
+    assert bare is .Some(b) && b.player.track.is_none() && b.player.status is .Paused
+}
+
+test "no answer about devices stops us" {
+    let whole = "{\"device\":$KITCHEN,\"devices\":[$KITCHEN],\"queue\":[{\"uri\":\"a\"},null]}"
+    assert waiting(whole, 5)?.len() == 1 && waiting(whole, 0)?.is_empty()
+    verify.property(seed: 5, trials: 2_000) { mut t =>
+        let bytes: Vec<u8> = []
+        for b in std.bytes.of_str(whole) { bytes.push(b) }
+        bytes.truncate(t.pick(bytes.len() + 1))
+        if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.draw<u8>() }
+        let text = std.text.from_utf8(bytes) ?? ""
+        let _ = (try devices(text, "x"), try playback(text, "x"), try waiting(text, 9))
+        true
+    }
+}

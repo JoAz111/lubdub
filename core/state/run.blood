@@ -78,6 +78,11 @@ pub fn Run.hear(mut r: Run, uri: str) {
     r.waiting = r.waiting.slice(std.num.min(gone, r.waiting.len()), r.waiting.len())
 }
 
+/// On another device, nobody tells us when the first request runs out. Its queue shows it.
+pub fn Run.hear_queue(mut r: Run, songs: Vec<core.music.Track>) {
+    if r.begun && !songs.any({ t => r.left.contains(t.uri) }) { r.over = true }
+}
+
 /// The songs that Spotify's queue needs now.
 priv fn Run.more(mut r: Run, shuffle: bool, repeat: bool) -> Vec<str> {
     if !r.begun || !(r.over || r.left.is_empty()) { return [] }
@@ -115,7 +120,8 @@ pub fn Run.is_sound(r: Run) -> bool { r.waiting.len() <= AHEAD_MAX }
 
 /// Hands Spotify the next songs, when it needs some.
 priv fn go_on(mut s: State) {
-    if !(s.sound is .Ready) || !s.player.active || !s.plays(core.music.LIKED) { return }
+    let has_player = s.player.active || s.connect.away.is_some()
+    if !(s.sound is .Ready) || !has_player || !s.plays(core.music.LIKED) { return }
     let (shuffle, repeat) = (s.player.shuffle, s.player.repeat is .All)
-    for uri in s.run.more(shuffle, repeat) { send(mut s, .Soloist(.Enqueue { uri: uri.clone() })) }
+    for uri in s.run.more(shuffle, repeat) { tell_player(mut s, .Enqueue { uri: uri.clone() }) }
 }

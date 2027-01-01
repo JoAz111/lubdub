@@ -100,6 +100,9 @@ test "a frame of the first page and of the large cover is cheap" {
     s.unfolded = .None
     s.shows_stage = true
     hold_cheap(s)
+    s.shows_stage = false
+    core.state.update(mut s, .ToggleDevices)
+    hold_cheap(s)
 }
 
 test "a frame of the catalogue costs no more in a row of a thousand than in one of a hundred" {

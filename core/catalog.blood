@@ -54,8 +54,6 @@ priv struct WireFound {
     artists: Option<WireLists>
     playlists: Option<WireLists>
 }
-@derive(std.Json) priv struct WireDevice { id: Option<str>, name: Option<str> }
-@derive(std.Json) priv struct WireDevices { devices: Option<Vec<WireDevice>> }
 @derive(std.Json) priv struct WireWhy { reason: Option<str> }
 @derive(std.Json) priv struct WireError { error: Option<WireWhy> }
 
@@ -459,15 +457,6 @@ priv fn mix_song_of(w: WireMixSong) -> Option<core.music.Track> {
         art,
         duration_ms: if w.length is .Some(l) { l.ms ?? 0 } else { 0 },
     })
-}
-
-/// The number that the Web API gives to the device called `name`.
-pub fn device(json: str, name: str) -> Option<str> {
-    let wire = std.json.decode<WireDevices>(json) catch { std.json.Bad { .. } => return .None }
-    for d in wire.devices ?? [] {
-        if (d.name.clone() ?? "") == name && d.id.is_some() { return d.id.clone() }
-    }
-    .None
 }
 
 /// The short reason inside an error, or empty.

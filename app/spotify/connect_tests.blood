@@ -1,0 +1,71 @@
+/// Spotify Connect, with a Web API that is only pretended.
+namespace app.library
+
+priv fn tell(move command: core.soloist.Command) -> Job {
+    .Connect(.Tell { device: "k 1", command })
+}
+
+test "each button is one request to the device that plays" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Connect(.Devices)])
+        let _ = g.asked()
+        let all: Vec<(core.soloist.Command, str)> = [
+            (.Resume, "play?"), (.Pause, "pause?"), (.Next, "next?"), (.Previous, "previous?"),
+            (.Play { uri: "spotify:album:b" }, "play?"),
+            (.Seek { ms: 1_500 }, "seek?position_ms=1500&"),
+            (.Volume { percent: 40 }, "volume?volume_percent=40&"),
+            (.Shuffle { on: true }, "shuffle?state=true&"),
+            (.Repeat { mode: .All }, "repeat?state=context&"),
+            (.Enqueue { uri: "spotify:track:1" }, "queue?uri=spotify%3Atrack%3A1&"),
+        ]
+        for (command, path) in all {
+            assert g.does([tell(command.clone())]).is_empty()
+            assert g.asked() == ["/me/player/${path}device_id=k%201"]
+        }
+        // Only Soloist knows these.
+        assert g.does([tell(.GetQueue), tell(.Activate)]).is_empty() && g.asked().is_empty()
+        let song = Job.PlayThese { uris: ["spotify:track:1"], on: "k 1" }
+        assert g.does([song]).is_empty() && g.asked() == ["/me/player/play?device_id=k%201"]
+    }
+}
+
+test "the devices, what plays and the queue come as news, without our own player" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let news = g.does([.FindAccount, .Connect(.Devices), .Connect(.Away), .Connect(.Queue)])
+        assert news.contains(core.state.News.Connect(.Devices([])))
+        // The pretended one answers with nothing, as the real one does when nothing plays.
+        assert news.contains(core.state.News.Connect(.Away(.None)))
+    }
+}
+
+test "a device that is gone is named, and a button that does nothing is not" {
+    provide { Alone } {
+        let g = stage(1)
+        defer g.end()
+        let _ = g.does([.FindAccount, .Connect(.Devices)])
+        let gone = core.state.News.Trouble(.NoDevice)
+        for (status, want) in [(404u64, true), (403, false)] {
+            g.set { mut p =>
+                p.bad = status
+                p.bad_left = 1
+            }
+            assert g.does([tell(.Pause)]) == if want { [gone.clone()] } else { [] }
+        }
+        g.set { mut p =>
+            p.bad = 404
+            p.bad_left = 1
+        }
+        let moved = g.does([.Connect(.Move { device: "k", plays: true })])
+        assert moved == [core.state.News.Connect(.NotMoved), gone]
+        // Nobody asked for this one, so nobody hears of it.
+        g.set { mut p =>
+            p.bad = 500
+            p.bad_left = 1
+        }
+        assert g.does([.Connect(.Away)]) == [core.state.News.Connect(.NoAway)]
+    }
+}

@@ -828,10 +828,10 @@ priv fn job_of(effect: core.state.Effect) -> Option<Job> {
         .LoadHome { visit, range } => .Some(.Home { visit, range })
         .LoadArtist { visit, artist } => .Some(.Artist { visit, artist: artist.clone() })
         .Search { visit, text } => .Some(.Search { visit, text: text.clone() })
-        .PlayIn { context, track } => {
-            .Some(.PlayIn { context: context.clone(), track: track.clone() })
+        .PlayIn { context, track, on } => {
+            .Some(.PlayIn { context: context.clone(), track: track.clone(), on: on.clone() })
         }
-        .PlayThese { uris } => .Some(.PlayThese { uris: uris.clone() })
+        .PlayThese { uris, on } => .Some(.PlayThese { uris: uris.clone(), on: on.clone() })
         .Keep { thing, on } => .Some(.Keep { thing: thing.clone(), on })
         // The rest never reaches Spotify's servers.
         _ => .None

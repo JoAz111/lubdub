@@ -1,0 +1,113 @@
+/// Spotify Connect, through the Web API: the other devices of the listener, what one of them plays,
+/// and the buttons for it.
+namespace app.library
+
+/// As many as the queue shows.
+priv const WAITING_MAX: u64 = 10
+
+priv fn connect(d: Desk, move ask: core.state.ConnectAsk)
+    needs { Tools } fails { core.account.Trouble }
+{
+    match move ask {
+        .Devices => load_devices(d)?
+        .Away => load_away(d)
+        .Queue => load_away_queue(d)
+        .Move { device, plays } => move_to(d, device, plays)?
+        .Tell { device, command } => tell_away(d, device, command)?
+    }
+}
+
+priv fn load_devices(d: Desk) needs { Tools } fails { core.account.Trouble } {
+    errdefer post(.Connect(.NoDevices))
+    let json = get(d, "/me/player/devices")?
+    let all = core.catalog.devices(json, app.link.NAME) catch {
+        std.json.Bad { .. } => fail .Garbled
+    }
+    post(.Connect(.Devices(all)))
+}
+
+priv fn ask_away(d: Desk) -> Option<core.player.Away>
+    needs { Tools } fails { core.account.Trouble }
+{
+    let json = get(d, "/me/player")?
+    core.catalog.playback(json, app.link.NAME) catch { std.json.Bad { .. } => fail .Garbled }
+}
+
+priv fn ask_away_queue(d: Desk) -> Vec<core.music.Track>
+    needs { Tools } fails { core.account.Trouble }
+{
+    let json = get(d, "/me/player/queue")?
+    core.catalog.waiting(json, WAITING_MAX) catch { std.json.Bad { .. } => fail .Garbled }
+}
+
+/// Nobody waits for it, and it is asked for again. So nobody is told when it does not come.
+priv fn load_away(d: Desk) needs { Tools } {
+    try { post(.Connect(.Away(ask_away(d)?))) } catch { why => {
+        std.sys.Stdio.eprintln("lubdub: what the other device plays did not come: ${why.advice()}")
+        // The one that the window has to know about.
+        if why is .Expired { post(.Trouble(why)) } else { post(.Connect(.NoAway)) }
+    } }
+}
+
+priv fn load_away_queue(d: Desk) needs { Tools } {
+    try { post(.Connect(.Queue(ask_away_queue(d)?))) } catch { why =>
+        std.sys.Stdio.eprintln("lubdub: the other device's queue did not come: ${why.advice()}")
+    }
+}
+
+@derive(std.Json) priv struct Move { device_ids: Vec<str>, play: bool }
+
+/// Goes on with the song on `device`. `plays` starts it there, and without that it stays paused.
+priv fn move_to(d: Desk, device: str, plays: bool)
+    needs { Tools } fails { core.account.Trouble }
+{
+    errdefer post(.Connect(.NotMoved))
+    let body = std.json.encode(Move { device_ids: [device.clone()], play: plays })
+    control(d, app.Request { url: "${app.session.API}/me/player", method: .Put, body })?
+}
+
+@derive(std.Json) priv struct PlayList { context_uri: str }
+@derive(std.Json) priv struct PlaySong { uris: Vec<str> }
+
+/// The request for `command` on `device`. `.None` for what only Soloist knows.
+priv fn request_of(device: str, command: core.soloist.Command) -> Option<app.Request> {
+    let (method, path, fields, body): (app.Method, str, str, str) = match command {
+        .Resume => (.Put, "play", "", "")
+        .Play { uri } => (.Put, "play", "", if core.music.target(uri) is .Song | .Episode {
+            std.json.encode(PlaySong { uris: [uri.clone()] })
+        } else { std.json.encode(PlayList { context_uri: uri.clone() }) })
+        .Pause => (.Put, "pause", "", "")
+        .Next => (.Post, "next", "", "")
+        .Previous => (.Post, "previous", "", "")
+        .Seek { ms } => (.Put, "seek", "position_ms=$ms&", "")
+        .Volume { percent } => (.Put, "volume", "volume_percent=$percent&", "")
+        .Shuffle { on } => (.Put, "shuffle", "state=$on&", "")
+        .Repeat { mode } => {
+            let word = match mode { .Off => "off", .All => "context", .One => "track" }
+            (.Put, "repeat", "state=$word&", "")
+        }
+        .Enqueue { uri } => (.Post, "queue", "uri=${app.signin.escaped(uri)}&", "")
+        .Activate | .GetState | .GetQueue => return .None
+    }
+    let to = "device_id=${app.signin.escaped(device)}"
+    .Some(app.Request { url: "${app.session.API}/me/player/$path?$fields$to", method, body })
+}
+
+priv fn tell_away(d: Desk, device: str, command: core.soloist.Command)
+    needs { Tools } fails { core.account.Trouble }
+{
+    let .Some(r) = request_of(device, command) else { return }
+    control(d, r) catch { why =>
+        // Spotify says this to a pause while nothing plays, and the like. What is true there is
+        // asked for after each press.
+        if !(why is .Refused { status: 403 }) { fail why }
+    }
+}
+
+priv fn control(d: Desk, move r: app.Request) needs { Tools } fails { core.account.Trouble } {
+    let _ = app.session.call(d.session, [r]) catch { why =>
+        // It was switched off, or has left the network.
+        fail if why is .Refused { status: 404 } | .NoPlayer { core.account.Trouble.NoDevice }
+            else { why }
+    }
+}

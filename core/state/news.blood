@@ -6,6 +6,7 @@ priv fn song_uri(s: State) -> str { if s.player.track is .Some(t) { t.uri.clone(
 priv fn hear(mut s: State, move event: core.soloist.Event) {
     // A late word from a player that has stopped since. Every connection starts with `Auth`.
     if !(event is .Auth { .. } || s.sound is .Ready) { return }
+    if !is_ours(mut s, event) { return }
     let before = song_uri(s)
     let waiting = s.confirm_by_ms.is_some()
     let news = event is .State(_) | .Track(_)
@@ -13,7 +14,7 @@ priv fn hear(mut s: State, move event: core.soloist.Event) {
     if !(event is .Sent { .. } | .Unknown { .. } | .Queue { .. }) { s.confirm_by_ms = .None }
     match move event {
         .Auth { logged_in, active } => {
-            s.player.active = active
+            s.player.active = active && s.connect.away.is_none()
             set_sound(mut s, if logged_in { .Ready } else { .Unpaired })
         }
         .State(p) => {
@@ -116,6 +117,7 @@ pub fn receive(mut s: State, move news: News) {
             send(mut s, .Stay { on: settings.stays })
         }
         .Key(key) => obey(mut s, key)
+        .Connect(about) => hear_connect(mut s, about)
         // Songs that are already here stay.
         .LoadFailed { visit } => if visit == s.visit {
             if s.load is .Waiting { s.load = .Failed }

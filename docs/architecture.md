@@ -5,9 +5,9 @@ Draft 5, 26 December 2026. Checked against Blood v0.0.23 and Soloist v2.1.1.
 **Built so far:** the window and its logic, a pretend player, everything around Soloist, covers,
 sign-in, playlists, saved albums, liked songs, followed artists, starting a song in a list, search,
 the first page, artist and album pages, the large cover, the queue, hearts, the menu of a song or a
-list, the settings, and the sound quality.
+list, the settings, the sound quality, and Spotify Connect.
 **Tried with a real account:** pairing, playing, covers, sign-in, the library and search.
-**Not yet tried with one:** the first page, saved albums, artist and album pages, followed artists,
+**Not yet tried with one:** Spotify Connect, the first page, saved albums, artist and album pages, followed artists,
 and hearts.
 **Not built:** the media keys on Linux and Windows, and an installer.
 
@@ -96,7 +96,8 @@ answers, `covers` for which covers are here, and `ahead` for which are wanted.
 
 | Fact | Owner |
 |---|---|
-| Song, position, volume, shuffle, repeat, queue, quality | Soloist |
+| Song, position, volume, shuffle, repeat, queue, quality | Soloist, while this computer plays |
+| The same, while another device plays | Web API |
 | Playlists, Liked Songs, albums, artists, search, what was played | Web API, shown from cache first |
 | Current page, selection, scroll position | `core.state` |
 
@@ -149,6 +150,24 @@ things follow from that:
 - **The queue:** what the listener adds late in the list waits for up to five liked songs.
 
 It works only while Lubdub runs, and stops as soon as an album, a playlist or an artist plays.
+
+## Playing on another device
+
+Soloist is a Spotify Connect device itself, but it knows only what it plays. So everything about the
+others goes through the Web API (`app/spotify/connect.blood`), with the first sign-in.
+`core/state/connect.blood` holds the rules:
+
+- While another device plays, `State.player` is about that one, and what Soloist says about itself
+  is ignored, until it says that it is the active device again.
+- Every button goes to that device as one request. A drag of the volume is one too, sent once the
+  hand rests for 0.25 seconds. A device without a volume for others has no slider.
+- The Web API tells nothing by itself. We ask 1.5 seconds after a press, at the end of a song, and
+  every 60 seconds between them, which makes about 70 questions in an hour. While nothing plays, we
+  ask ten times at most, and then wait for a press.
+- Answers may be from before a move. For 8 seconds after one, they do not move the song back.
+- When Soloist is no longer the active device, we ask once who is. One that is silent leaves the
+  buttons to this computer.
+- There is no fade on another device: each step would be a request.
 
 ## New music, and Spotify's own playlists
 

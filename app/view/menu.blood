@@ -73,6 +73,22 @@ priv fn deed_name(about: core.music.Thing, deed: core.state.Deed) -> str {
     }
 }
 
+/// The ground of what lies over the window.
+priv fn panel(mut v: ui.View<core.state.Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        bg: .Some(app.look.color(app.look.RAISED)),
+        border_w: 1.0,
+        border: .Some(app.look.color(app.look.INK).with_alpha(0.08)),
+        radius: app.look.RADIUS,
+        pad: ui.Insets.all(MENU_PAD),
+        shadow_blur: 24.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.4,
+    })
+}
+
 /// Over everything else. A press anywhere beside it closes it.
 priv fn menu(s: core.state.State, mut v: ui.View<core.state.Msg>) {
     let .Some(open) = s.menu else { return }
@@ -100,18 +116,7 @@ priv fn menu(s: core.state.State, mut v: ui.View<core.state.Msg>) {
         v.decorative()
         let pad = ui.Insets { left, top: std.num.max(top, 0.0), right: 0.0, bottom: 0.0 }
         v.col("place", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
-            let panel = v.style(ui.Style {
-                overlay: true,
-                blocks_input: true,
-                bg: .Some(app.look.color(app.look.RAISED)),
-                border_w: 1.0,
-                border: .Some(app.look.color(app.look.INK).with_alpha(0.08)),
-                radius: app.look.RADIUS,
-                pad: ui.Insets.all(MENU_PAD),
-                shadow_blur: 24.0,
-                shadow_dy: 8.0,
-                shadow_alpha: 0.4,
-            })
+            let panel = panel(mut v)
             v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
                 for i in 0..count {
                     menu_line(mut v, i, count, deed_name(open.about, open.deeds[i]))

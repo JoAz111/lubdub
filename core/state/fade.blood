@@ -22,8 +22,10 @@ pub struct Fade {
     done_ms: Option<u64> = .None
 }
 
-/// Whether a pause or its end takes a while.
-pub fn State.fades(s: State) -> bool { s.settings.fade && s.player.volume > 0 }
+/// Whether a pause or its end takes a while. On another device, each step would be a request.
+pub fn State.fades(s: State) -> bool {
+    s.settings.fade && s.player.volume > 0 && s.connect.away.is_none()
+}
 
 /// Where the volume is now.
 priv fn State.loudness(s: State) -> u64 {
